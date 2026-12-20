@@ -20,3 +20,6 @@ if [ -z "$AGNOS_VERSION" ]; then
 fi
 
 export STAGING_ROOT="/data/safe_staging"
+
+# civic-nidec-eps: always a 2016 Civic with modified EPS firmware, skip fingerprinting
+export FINGERPRINT="HONDA_CIVIC"
