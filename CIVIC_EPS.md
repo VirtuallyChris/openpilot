@@ -7,8 +7,10 @@ flashes (v3 and the stock recovery image) are in `eps_tools/rwd/`.
 What's different from upstream:
 - `launch_env.sh` forces `FINGERPRINT=HONDA_CIVIC`, and the Civic always uses the modified-EPS tune.
 - opendbc (`VirtuallyChris/opendbc`): panda safety limits for the modified EPS (safety param 32:
-  max 3840, 2560 above 20 m/s, rate 140/frame, driver-torque limited), torque control with a linear
-  0-3840 command map, and starting torque params for the v3 firmware (`torque_data/override.toml`).
+  max 3840, 2560 above 20 m/s, rate 140/frame, driver-torque limited), torque control with a command map
+  shaped to v3's response, and starting torque params for the v3 firmware (`torque_data/override.toml`).
+- Steering stability for v3 (`latcontrol_torque.py`): half the torque controller's proportional gain below
+  10 m/s, and latAccelFactor never below 6.5 (see below).
   The panda firmware is built from this safety code and reflashed automatically on first start.
 - Settings > Steering Tune: shows what openpilot learned and locks it in (see below).
 - `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v3 and stock images in `eps_tools/rwd/`.
@@ -72,6 +74,22 @@ openpilot learns the steering response live, but only within +/-30% of its start
 
 Reset to Firmware Estimate goes back to the built-in starting values. Over SSH:
 `python3 -m openpilot.selfdrive.car.civic_tune [status|lock|reset]`.
+
+## Why the steering map and gains are shaped
+
+v3's output isn't linear in the CAN command: it's S-shaped and hits its 3500 cap at a command of about 980 out
+of 3840. On a straight 0-3840 map that gives about 4x the torque per command near center. In a closed-loop sim
+of the decompiled EPS servo (P gain x4, 3500 cap) with openpilot's torque controller, that made the wheel swing
+lock to lock at low speed after a sharp correction, and oscillate at highway speed once latAccelFactor learned
+down toward the model's ~6.5. So the fork:
+- maps openpilot's torque through the inverse of v3's curve (`honda/interface.py`), so torque is about linear in
+  EPS output,
+- starts latAccelFactor at 9 and never lets it, live or locked in, go below 6.5,
+- halves the torque controller's proportional gain below 10 m/s, blending back to full by 15 m/s.
+
+The sim stays stable down to latAccelFactor 4.5 with these. Tunes locked in on the old linear map are ignored, so
+lock in again after a few drives. The column model in the sim is assumed, so treat a wobble on the road as real:
+take over and report it.
 
 ## Gas and brake (Nidec longitudinal)
 

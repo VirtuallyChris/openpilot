@@ -32,13 +32,26 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
+# Honda Civic with modified EPS firmware (civic-nidec-eps v3, P gain x4, torque cap 3500): the EPS servo plus the
+# full low-speed KP limit-cycles after a sharp correction in a closed-loop sim of the decompiled firmware. Scale KP
+# by (speed breakpoints, scale) and keep latAccelFactor (lower = more torque per lat accel) at or above the floor
+# torqued is allowed to learn down to; both stable in the sim with ~30% margin.
+CIVIC_EPS_MOD = "HONDA_CIVIC"
+CIVIC_KP_SCALE = ([10.0, 15.0], [0.5, 1.0])
+CIVIC_MIN_LAT_ACCEL_FACTOR = 6.5
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt):
     super().__init__(CP, CI, dt)
+    self.civic_eps_mod = CP.carFingerprint == CIVIC_EPS_MOD
     self.torque_params = CP.lateralTuning.torque.as_builder()
+    self.torque_params.latAccelFactor = self.limit_lat_accel_factor(self.torque_params.latAccelFactor)
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
-    self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
+    kp_interp = KP_INTERP
+    if self.civic_eps_mod:
+      kp_interp = [kp * float(np.interp(v, *CIVIC_KP_SCALE)) for v, kp in zip(INTERP_SPEEDS, KP_INTERP, strict=True)]
+    self.pid = PIDController([INTERP_SPEEDS, kp_interp], KI, rate=1/self.dt)
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
@@ -46,8 +59,11 @@ class LatControlTorque(LatControl):
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
+  def limit_lat_accel_factor(self, latAccelFactor):
+    return max(latAccelFactor, CIVIC_MIN_LAT_ACCEL_FACTOR) if self.civic_eps_mod else latAccelFactor
+
   def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
-    self.torque_params.latAccelFactor = latAccelFactor
+    self.torque_params.latAccelFactor = self.limit_lat_accel_factor(latAccelFactor)
     self.torque_params.latAccelOffset = latAccelOffset
     self.torque_params.friction = friction
     self.update_limits()

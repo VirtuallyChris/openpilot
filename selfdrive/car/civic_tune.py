@@ -15,8 +15,12 @@ from openpilot.common.params import Params
 
 CAR = "HONDA_CIVIC"
 PARAM = "CivicTorqueTune"
-# sanity bounds for a locked-in tune, on the 0-3840 command map used for this car
-LAT_ACCEL_FACTOR_RANGE = (3.0, 30.0)
+# command map the tune was learned on (opendbc honda/interface.py). Tunes locked in on the old linear 0-3840 map
+# are ~2x off on the linearized one, so they are ignored.
+COMMAND_MAP = "v3-linearized"
+# sanity bounds for a locked-in tune. The floor matches latcontrol_torque's CIVIC_MIN_LAT_ACCEL_FACTOR: lower is
+# more torque per lat accel, and the sim of the v3 servo needs margin there.
+LAT_ACCEL_FACTOR_RANGE = (6.5, 30.0)
 FRICTION_RANGE = (0.0, 0.3)
 
 
@@ -48,7 +52,7 @@ def read_learned(params) -> dict | None:
 
 def read_locked(params) -> dict | None:
   tune = params.get(PARAM)
-  if not isinstance(tune, dict):
+  if not isinstance(tune, dict) or tune.get("map") != COMMAND_MAP:
     return None
   try:
     lat_accel_factor, friction = float(tune["latAccelFactor"]), float(tune["friction"])
@@ -68,7 +72,7 @@ def lock_in(params) -> tuple[dict | None, str]:
     return None, f"learning not valid yet ({learned['calPerc']}% calibrated), keep driving"
   if not is_valid_tune(learned["latAccelFactor"], learned["friction"]):
     return None, "learned values are outside the sanity range, not locking in"
-  tune = {"latAccelFactor": round(learned["latAccelFactor"], 3), "friction": round(learned["friction"], 4)}
+  tune = {"latAccelFactor": round(learned["latAccelFactor"], 3), "friction": round(learned["friction"], 4), "map": COMMAND_MAP}
   params.put(PARAM, tune)
   return tune, "locked in, applies on the next drive"
 
