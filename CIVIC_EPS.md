@@ -1,8 +1,8 @@
 # 2016 Civic with modified EPS firmware
 
 This fork runs a 2016-18 Honda Civic (Nidec, EPS 39990-TBA) on torque control with modified EPS
-firmware. Firmware images and the reverse engineering live in the private `civic-nidec-eps` repo;
-nothing proprietary is in this fork.
+firmware. The reverse engineering lives in the private `civic-nidec-eps` repo. The two firmware images this fork
+flashes (v3 and the stock recovery image) are in `eps_tools/rwd/`.
 
 What's different from upstream:
 - `launch_env.sh` forces `FINGERPRINT=HONDA_CIVIC`, and the Civic always uses the modified-EPS tune.
@@ -11,7 +11,8 @@ What's different from upstream:
   0-3840 command map, and starting torque params for the v3 firmware (`torque_data/override.toml`).
   The panda firmware is built from this safety code and reflashed automatically on first start.
 - Settings > Steering Tune: shows what openpilot learned and locks it in (see below).
-- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools).
+- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v3 and stock images in `eps_tools/rwd/`.
+- Settings > EPS Firmware: flash v3 or stock from the device screen.
 
 ## Install
 
@@ -39,21 +40,26 @@ Then engage and confirm openpilot lets go when you hold the wheel.
 
 ## Flash the EPS
 
-Copy the firmware from the private repo to the device, keeping the stock image outside the updater tree:
+Both firmware images ship in `eps_tools/rwd/`, so they're on the device after install:
+- `civic_steer0_4x_linear_v3_p4x_d1774_f1152_cap3500.rwd`: the modified firmware (v3).
+- `Civic Stock (eps-tools).rwd`: Honda's stock firmware, to go back. Don't use the original
+  `Civic Stock.rwd`: its header addresses the wrong CAN ID (0x18DA03F1), so eps-tools can't reach the EPS with it.
 
-```sh
-scp "Civic Stock (eps-tools).rwd" civic_steer0_4x_linear_v3_*.rwd comma@<device-ip>:/data/media/0/
-ssh comma@<device-ip> 'cp /data/media/0/*.rwd /data/openpilot/eps_tools/rwd/'
-ssh comma@<device-ip>
-cd /data/openpilot/eps_tools && python3 flash.py   # validates, stops openpilot, dry run, type FLASH
-```
+On the device: **Settings > EPS Firmware**. Pick Modified or Stock, tap Start Flash with the car off, and follow
+the screen. It shows every step and the flasher's full output:
+1. openpilot hands the panda to the flasher (`selfdrive/car/eps_flashd.py`; pandad stops until you finish).
+2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda.
+3. Finds the EPS on bus 0/1, then a dry run: reads the EPS version and unlocks it, erases nothing. The EPS
+   must report 39990-TBA-A000/A010/A020/A030, or the dry run fails.
+4. Tap Flash and confirm. A progress bar runs while the firmware is written.
+5. Ignition OFF, wait 10 seconds, tap Finish. The panda goes back to silent mode and openpilot takes it back.
 
-Before typing FLASH, check the dry run's "Application Software ID": it should be 39990-TBA-A000,
-A010, A020 or A030 (with - or ,). The flasher refuses anything else.
+If the flash fails, keep the ignition ON and tap Retry, or flash Stock. The log of the last run is in
+`/data/eps_flash.log`.
 
-The starting torque params assume the v3 firmware; on other firmware steering will feel weak.
-To go back, flash `Civic Stock (eps-tools).rwd` the same way. Don't use the original `Civic Stock.rwd`:
-its header addresses the wrong CAN ID (0x18DA03F1), so eps-tools can't talk to the EPS with it.
+Over SSH instead: `cd /data/openpilot/eps_tools && python3 flash.py` (stops openpilot, type FLASH to confirm).
+
+The starting torque params assume the v3 firmware; on stock firmware steering will feel weak.
 
 ## Steering Tune (lock in the learned params)
 

@@ -119,6 +119,8 @@ class PowerMonitoring:
     should_shutdown |= (self.car_battery_capacity_uWh <= 0)
     should_shutdown &= not ignition
     should_shutdown &= (not self.params.get_bool("DisablePowerDown"))
+    # pandad is stopped while flashing the EPS, so ignition reads OFF from stale panda state
+    should_shutdown &= not self.params.get("EpsFlashRequest")
     should_shutdown &= in_car
     should_shutdown &= offroad_time > DELAY_SHUTDOWN_TIME_S
     should_shutdown |= self.params.get_bool("ForcePowerDown")

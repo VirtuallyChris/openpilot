@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""On-device EPS flasher behind Settings > EPS Firmware (Civic modified-EPS fork).
+
+The UI picks an image in eps_tools/rwd/ by setting EpsFlashRequest. While that is set and the car is off, the
+manager stops pandad and runs this daemon instead, so it owns the panda while the UI keeps running. It follows
+eps_tools/flash.py: wait for ignition ON, find the EPS bus, run eps-update.py's dry run, flash on the UI's
+confirmation, and write every line of output to LOG_PATH for the screen. Commands come back through
+EpsFlashCommand. Only this daemon clears EpsFlashRequest, and never while eps-update.py runs, so the manager can't
+hand the panda back to pandad mid-flash.
+"""
+import ast
+import contextlib
+import importlib.util
+import os
+import re
+import subprocess
+import time
+
+from openpilot.common.basedir import BASEDIR
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+
+EPS_TOOLS = os.path.join(BASEDIR, "eps_tools")
+LOG_PATH = "/data/eps_flash.log" if os.path.isdir("/data") else "/tmp/eps_flash.log"
+REQUEST, COMMAND, STATE = "EpsFlashRequest", "EpsFlashCommand", "EpsFlashState"
+
+# eps-update.py keeps re-requesting the security-access seed while the EPS delay timer runs (common right after a
+# dry run or power-up). flash.py asks to extend 120 s at a time; here the screen shows each attempt instead.
+SEED_TIMEOUT_S = 600
+PANDAD_EXIT_TIMEOUT_S = 30
+LOW_VOLTAGE = 12.0
+POLL_S = 0.2
+APP_ID_RE = re.compile(r"Application Software ID = (.*)")
+PROGRESS_RE = re.compile(r"(\d+)%\|")
+
+_tools = None
+
+
+def eps_tools():
+  """eps_tools/flash.py, loaded by path (its folder isn't a package; it puts itself on sys.path for check_rwd)."""
+  global _tools
+  if _tools is None:
+    spec = importlib.util.spec_from_file_location("eps_tools_flash", os.path.join(EPS_TOOLS, "flash.py"))
+    _tools = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(_tools)
+  return _tools
+
+
+def list_images() -> tuple[str | None, list[dict]]:
+  """The car's EPS version from the last fingerprint, and each image's name, checksum validity and compatibility."""
+  t = eps_tools()
+  car_fw = t.car_eps_fw()
+  car = t.norm_fw(car_fw) if car_fw else None
+  images = []
+  for path in t.find_images():
+    supported = t.rwd_supported_versions(path)
+    images.append({
+      "name": os.path.basename(path),
+      "valid": t.validate(path),
+      "compatible": None if car is None or supported is None else car in supported,
+    })
+  return car_fw, images
+
+
+def image_path(name: str) -> str | None:
+  return next((p for p in eps_tools().find_images() if os.path.basename(p) == name), None)
+
+
+def clean_app_id(raw: str) -> str:
+  """eps-update.py prints the ID as a bytes repr, e.g. b'39990-TBA-A030\\x00\\x00'."""
+  with contextlib.suppress(ValueError, SyntaxError):
+    value = ast.literal_eval(raw.strip())
+    if isinstance(value, bytes):
+      return value.decode("latin-1").strip("\x00").strip()
+  return raw.strip()
+
+
+def pandad_running() -> bool:
+  for args in (["pgrep", "-x", "pandad"], ["pgrep", "-f", "selfdrive.pandad.pandad"]):
+    if subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+      return True
+  return False
+
+
+class LogWriter:
+  """File-like sink so flash.py's prints (bus probe) land in the log."""
+  def __init__(self, log):
+    self._log, self._buf = log, ""
+
+  def write(self, s):
+    self._buf += s
+    while "\n" in self._buf:
+      line, self._buf = self._buf.split("\n", 1)
+      self._log(line)
+
+  def flush(self):
+    pass
+
+
+class EpsFlasher:
+  def __init__(self, params: Params):
+    self.params = params
+    self.tools = eps_tools()
+    self.name = params.get(REQUEST) or ""
+    self.path = None
+    self.bus = None
+    self.app_id = None
+    self.panda = None
+    self.diag_mode = False  # the bus probe and eps-update.py switch the panda to ELM327
+    self.result = "exited before flashing; nothing was written to the EPS"
+    self.state = {"step": "starting", "image": self.name, "detail": "", "app_id": None, "bus": None,
+                  "ignition": None, "voltage": None, "progress": None}
+    self.log_file = open(LOG_PATH, "w")
+
+  # --- plumbing ---
+
+  def log(self, line: str):
+    self.log_file.write(line.rstrip() + "\n")
+    self.log_file.flush()
+    cloudlog.info(f"eps_flashd: {line.rstrip()}")
+
+  def set_state(self, step: str | None = None, detail: str | None = None, **kw):
+    if step is not None:
+      self.state["step"] = step
+      self.log(f"\n== {step.upper()} ==")
+    if detail is not None:
+      self.state["detail"] = detail
+      self.log(detail)
+    self.state.update(kw)
+    self.params.put(STATE, dict(self.state))
+
+  def wait_command(self, allowed: set[str], poll=None) -> str:
+    """Block until the UI sends one of `allowed`; runs poll() between checks."""
+    while True:
+      cmd = self.params.get(COMMAND)
+      if cmd:
+        self.params.remove(COMMAND)
+        if cmd in allowed:
+          self.log(f"> {cmd}")
+          return cmd
+      if poll is not None:
+        poll()
+      time.sleep(POLL_S)
+
+  def run_eps_update(self, danger: bool) -> tuple[int, str]:
+    rel = os.path.relpath(self.path, EPS_TOOLS)
+    cmd = self.tools.run_eps_update(rel, self.bus, danger=danger, seed_timeout=SEED_TIMEOUT_S)
+    env = self.tools.subprocess_env()
+    env["PYTHONUNBUFFERED"] = "1"
+    self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
+    proc = subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines, buf, last_pct, state_pct = [], b"", -5, -1
+    while True:
+      chunk = os.read(proc.stdout.fileno(), 4096)
+      if not chunk:
+        break
+      buf += chunk
+      # tqdm redraws its bar with \r, so split on both
+      *parts, buf = re.split(rb"[\r\n]", buf)
+      for part in parts:
+        line = part.decode("utf-8", "replace").rstrip()
+        if not line:
+          continue
+        lines.append(line)
+        m = PROGRESS_RE.search(line)
+        if m:
+          pct = int(m.group(1))
+          if pct != state_pct:
+            state_pct = pct
+            self.set_state(progress=pct / 100)
+          if pct >= last_pct + 5 or (pct == 100 and last_pct != 100):
+            # the bar itself is block glyphs the UI font lacks; keep the numbers
+            self.log(f"  writing firmware: {pct:3d}%  {line.split('|')[-1].strip()}")
+            last_pct = pct
+          continue
+        if (m := APP_ID_RE.search(line)) is not None:
+          self.app_id = clean_app_id(m.group(1))
+          self.set_state(app_id=self.app_id)
+        self.log(line)
+    if buf.strip():
+      lines.append(buf.decode("utf-8", "replace"))
+      self.log(lines[-1])
+    rc = proc.wait()
+    self.log(f"(exit code {rc})")
+    return rc, "\n".join(lines)
+
+  def close_panda(self):
+    if self.panda is not None:
+      with contextlib.suppress(Exception):
+        self.panda.close()
+      self.panda = None
+
+  def poll_panda(self):
+    """Ignition and battery voltage for the ignition step, read straight from the panda."""
+    if time.monotonic() - getattr(self, "_last_poll", 0) < 1.0:
+      return
+    self._last_poll = time.monotonic()
+    try:
+      if self.panda is None:
+        from panda import Panda
+        self.panda = Panda(disable_checks=True)
+      health = self.panda.health()
+      self.set_state(ignition=bool(health["ignition_line"] or health["ignition_can"]),
+                     voltage=round(health["voltage"] / 1000, 1))
+    except Exception:
+      self.close_panda()
+      self.set_state(ignition=None, voltage=None)
+
+  # --- steps; each returns the next step, or None to leave flash mode ---
+
+  def start(self):
+    self.log(f"EPS flash: {self.name}  ({time.strftime('%Y-%m-%d %H:%M:%S')})")
+    if self.params.get_bool("IsOnroad"):
+      self.set_state("error", "The car was on when flashing started. Turn it off and start again.")
+      return self.leave
+    self.path = image_path(self.name)
+    if self.path is None:
+      self.set_state("error", f"{self.name} isn't in eps_tools/rwd/.")
+      return self.error
+    if not self.tools.validate(self.path):
+      self.set_state("error", f"{self.name} failed check_rwd (malformed or bad checksum). Not flashing it.")
+      return self.error
+    self.log(f"{self.name}: checksums valid")
+    return self.stop_pandad
+
+  def stop_pandad(self):
+    self.set_state("stopping", "Waiting for openpilot to release the panda ...")
+    deadline = time.monotonic() + PANDAD_EXIT_TIMEOUT_S
+    while pandad_running():
+      if time.monotonic() > deadline:
+        self.set_state("error", "pandad didn't stop. Reboot the device and try again.")
+        return self.error
+      time.sleep(0.5)
+    self.log("panda released")
+    return self.ignition
+
+  def ignition(self):
+    self.set_state("ignition", "Turn the ignition ON with the engine OFF (A/C off, charger on if you have one), " +
+                               "then tap Continue.", progress=None)
+    cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
+    self.close_panda()
+    if cmd == "exit":
+      return self.leave
+    if self.state["voltage"] is not None:
+      self.log(f"ignition {'ON' if self.state['ignition'] else 'not detected'}, battery {self.state['voltage']} V")
+    return self.probe
+
+  def probe(self):
+    self.set_state("probing", "Looking for the EPS on CAN buses 0 and 1 ...")
+    addr = self.tools.rwd_can_address(self.path) or self.tools.EPS_ADDR
+    self.diag_mode = True
+    with contextlib.redirect_stdout(LogWriter(self.log)):
+      alive = self.tools.probe_eps_buses(addr)
+    if not alive:
+      self.set_state("error", f"The EPS didn't answer at 0x{addr:08X} on bus 0 or 1. Is the ignition ON?")
+      return self.error
+    self.bus = self.tools.DEFAULT_BUS if self.tools.DEFAULT_BUS in alive else alive[0]
+    self.set_state(bus=self.bus)
+    self.log(f"using bus {self.bus}")
+    return self.dry_run
+
+  def dry_run(self):
+    self.set_state("dry_run", "Dry run: reads the EPS version and unlocks it, then stops before erasing anything. " +
+                              "If the EPS asks to wait, it retries for up to 10 minutes.")
+    rc, out = self.run_eps_update(danger=False)
+    if self.tools.REAL_CLIENT_MARKER not in out:
+      self.set_state("error", "The dry run didn't reach a real panda. Not flashing.")
+      return self.error
+    if rc != 0 or self.tools.DRY_RUN_OK_MARKER not in out:
+      if self.tools.SEED_LOCKOUT_MARKER in out:
+        detail = "The EPS kept its security delay for 10 minutes. Leave the ignition ON and tap Retry."
+      else:
+        detail = "The dry run failed (see the log). Nothing was erased."
+      self.set_state("error", detail)
+      return self.error
+    return self.ready
+
+  def ready(self):
+    self.set_state("ready", f"Dry run passed and the EPS reports {self.app_id}. Nothing has been written yet. " +
+                            "Tap Flash to write the firmware.")
+    return self.flash if self.wait_command({"flash", "exit"}) == "flash" else self.leave
+
+  def flash(self):
+    self.set_state("flashing", "Writing the firmware. Don't turn the car off or touch the device.", progress=0.0)
+    rc, _ = self.run_eps_update(danger=True)
+    if rc == 0:
+      self.set_state("done", "Turn the ignition OFF, wait 10 seconds, then tap Finish. " +
+                             "Check for an EPS light on the next start.", progress=1.0)
+      self.result = f"flashed successfully at {time.strftime('%H:%M')}"
+      self.wait_command({"exit"})
+      return self.leave
+    self.set_state("flash_failed", "The flash failed or didn't finish, so the EPS may have no assist until it's " +
+                                   "flashed. Keep the ignition ON and tap Retry. If retries keep failing, flash the " +
+                                   "stock recovery image instead.")
+    self.result = "the flash failed; the EPS may have no assist until it's flashed again"
+    return self.flash if self.wait_command({"retry", "exit"}) == "retry" else self.leave
+
+  def error(self):
+    return self.ignition if self.wait_command({"retry", "exit"}) == "retry" else self.leave
+
+  def reset_panda(self):
+    """eps-update.py leaves the panda in ELM327 (diagnostics) mode; put it in silent before pandad takes over."""
+    try:
+      from panda import Panda
+      from opendbc.car.structs import CarParams
+      panda = Panda(disable_checks=True)
+      panda.set_safety_mode(CarParams.SafetyModel.silent)
+      panda.close()
+      self.log("panda set back to silent mode")
+    except Exception as e:
+      self.log(f"couldn't reset the panda's mode ({e}); pandad sets it when it reconnects")
+
+  def leave(self):
+    self.close_panda()
+    if self.diag_mode:
+      self.reset_panda()
+    self.log(f"leaving flash mode ({self.result}), openpilot takes the panda back")
+    self.state.update(step="finished", detail=self.result)
+    self.params.put(STATE, dict(self.state))
+    self.params.remove(REQUEST)
+    return None
+
+  def run(self, step=None):
+    step = step or self.start
+    while step is not None:
+      step = step()
+
+
+def main():
+  params = Params()
+  if not params.get(REQUEST):
+    return
+  flasher = EpsFlasher(params)
+  try:
+    flasher.run()
+  except Exception:
+    cloudlog.exception("eps_flashd.failed")
+    flasher.log("eps_flashd crashed (see cloudlog). Tap Exit, then flash again.")
+    flasher.set_state("error", "The flasher crashed. Tap Retry or Exit.")
+    with contextlib.suppress(Exception):
+      flasher.run(flasher.error)
+
+
+if __name__ == "__main__":
+  main()

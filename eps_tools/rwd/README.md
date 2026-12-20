@@ -1,4 +1,10 @@
-# Local EPS firmware
+# EPS firmware for this fork
+
+This fork ships two images for the 2016-18 Civic EPS (39990-TBA-A000..A030): the v3 modified firmware and
+the stock recovery image. Flash them from Settings > EPS Firmware, or with `python3 flash.py` over SSH.
+See CIVIC_EPS.md at the repo root.
+
+## Upstream eps-tools notes
 
 This folder is intentionally retained. No `.rwd` firmware files are
 distributed by eps-tools. Supply your own image for the exact EPS ECU,

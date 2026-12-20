@@ -49,6 +49,13 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
+def eps_flash(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Settings > EPS Firmware: eps_flashd owns the panda instead of pandad. Never while onroad.
+  return not started and bool(params.get("EpsFlashRequest"))
+
+def not_eps_flash(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return not eps_flash(started, params, CP)
+
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
@@ -93,7 +100,8 @@ procs = [
   PythonProcess("deleter", "system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "system.qcomgpsd.qcomgpsd", qcomgps, enabled=TICI),
-  PythonProcess("pandad", "selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandad", "selfdrive.pandad.pandad", not_eps_flash),
+  PythonProcess("eps_flashd", "selfdrive.car.eps_flashd", eps_flash),
   PythonProcess("paramsd", "selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "system.ubloxd.ubloxd", ublox, enabled=TICI),
