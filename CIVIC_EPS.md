@@ -37,9 +37,6 @@ python3 -c "import cereal.messaging as m; sm=m.SubMaster(['carState']); [(sm.upd
 
 Then engage and confirm openpilot lets go when you hold the wheel.
 
-Read the EPS software version before flashing (`python3 eps_tools/eps-diag.py -b 1`). It should be
-39990-TBA-A000/A010/A020/A030 (either separator); the flasher refuses anything else.
-
 ## Flash the EPS
 
 Copy the firmware from the private repo to the device, keeping the stock image outside the updater tree:
@@ -50,6 +47,9 @@ ssh comma@<device-ip> 'cp /data/media/0/*.rwd /data/openpilot/eps_tools/rwd/'
 ssh comma@<device-ip>
 cd /data/openpilot/eps_tools && python3 flash.py   # validates, stops openpilot, dry run, type FLASH
 ```
+
+Before typing FLASH, check the dry run's "Application Software ID": it should be 39990-TBA-A000,
+A010, A020 or A030 (with - or ,). The flasher refuses anything else.
 
 The starting torque params assume the v3 firmware; on other firmware steering will feel weak.
 To go back, flash `Civic Stock (eps-tools).rwd` the same way. Don't use the original `Civic Stock.rwd`:
