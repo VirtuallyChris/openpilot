@@ -39,7 +39,7 @@ python3 -c "import cereal.messaging as m; sm=m.SubMaster(['pandaStates']); [sm.u
 python3 -c "import cereal.messaging as m; sm=m.SubMaster(['carState']); [(sm.update(100), print(sm['carState'].steeringTorque)) for _ in range(50)]"
 ```
 
-Then engage and confirm openpilot lets go when you hold the wheel.
+Then engage and confirm openpilot releases the wheel when you hold it.
 
 ## Flash the EPS
 
@@ -84,7 +84,7 @@ lock to lock at low speed after a sharp correction, and oscillate at highway spe
 down toward the model's ~6.5. So the fork:
 - maps openpilot's torque through the inverse of v3's curve (`honda/interface.py`), so torque is about linear in
   EPS output,
-- starts latAccelFactor at 9 and never lets it, live or locked in, go below 6.5,
+- starts latAccelFactor at 9 and keeps it at or above 6.5, live or locked in,
 - halves the torque controller's proportional gain below 10 m/s, blending back to full by 15 m/s.
 
 The sim stays stable down to latAccelFactor 4.5 with these. Tunes locked in on the old linear map are ignored, so
