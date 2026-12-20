@@ -13,6 +13,7 @@ What's different from upstream:
 - Settings > Steering Tune: shows what openpilot learned and locks it in (see below).
 - `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v3 and stock images in `eps_tools/rwd/`.
 - Settings > EPS Firmware: flash v3 or stock from the device screen.
+- Gas and brake: mvl-boston's Nidec longitudinal (see below).
 
 ## Install
 
@@ -71,3 +72,16 @@ openpilot learns the steering response live, but only within +/-30% of its start
 
 Reset to Firmware Estimate goes back to the built-in starting values. Over SSH:
 `python3 -m openpilot.selfdrive.car.civic_tune [status|lock|reset]`.
+
+## Gas and brake (Nidec longitudinal)
+
+The Civic's PCM isn't commanded an acceleration. openpilot sends a target speed and a gas cap, and the PCM's
+own cruise servo decides the throttle, which is why stock openpilot feels delayed and doesn't follow the
+plan. This fork uses mvl-boston's Nidec longitudinal work (ported from his `mdx-pedaltest` branch into
+`opendbc/car/honda/nidec_long.py`): the target-speed lead and gas cap are learned per speed band from how the
+car answers, launches from a stop use a stock-shaped command, the gas restarts quickly after braking or a
+gas-pedal override, and the brake gain and coast decel are learned per speed band.
+
+It learns while you drive, so the first few drives are the least refined. Learned values are saved once a
+minute in the `HondaNidecLongLearned` param. To start over:
+`rm /data/params/d/HondaNidecLongLearned` with the car off.
