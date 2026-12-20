@@ -51,7 +51,11 @@ class Plant:
     from opendbc.car.honda.values import CAR
     from opendbc.car.honda.interface import CarInterface
 
-    self.planner = LongitudinalPlanner(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC), init_v=self.speed)
+    CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    # the plant applies the planner's accel instantly, so plan for the default actuator delay, not the Civic's
+    # (this fork's Nidec longitudinal sets 0.25 s for the real PCM)
+    CP.longitudinalActuatorDelay = 0.15
+    self.planner = LongitudinalPlanner(CP, init_v=self.speed)
 
   @property
   def current_time(self):

@@ -196,6 +196,7 @@ exclude = [
   "teleoprtc/",
   "teleoprtc_repo/",
   "third_party/",
+  "eps_tools/",  # vendored eps-tools (MIT), kept as upstream ships it
 ]
 
 # third-party packages

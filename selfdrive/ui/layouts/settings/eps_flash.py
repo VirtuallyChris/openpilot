@@ -174,7 +174,7 @@ class EpsFlashLayout(Widget):
   def _step(self) -> str:
     if self._state is None or self._state.get("step") == "finished":
       return "starting"
-    return self._state.get("step", "starting")
+    return str(self._state.get("step", "starting"))
 
   def _send(self, cmd: str):
     self._params.put(COMMAND, cmd)
@@ -254,6 +254,7 @@ class EpsFlashLayout(Widget):
   def _paragraph(self, x, y, width, text, size=TEXT_SIZE, color=WHITE, line=None) -> float:
     font = gui_app.font(FontWeight.NORMAL)
     line = line or int(size * 1.3)
+    y_end = float(y)
     for i, ln in enumerate(wrap(text, font, size, width)):
       rl.draw_text_ex(font, ln, rl.Vector2(x, y + i * line), size, 0, color)
       y_end = y + (i + 1) * line
@@ -321,7 +322,7 @@ class EpsFlashLayout(Widget):
     detail = st.get("detail") or tr("Waiting for the flasher to start ...")
     y = self._paragraph(x, y, w, detail, TEXT_SIZE) + 12
 
-    chips = [firmware_label(self._request)[0]]
+    chips = [firmware_label(self._request or "")[0]]
     if step == "ignition":
       if st.get("ignition") is not None:
         chips.append(tr("Ignition: {}").format(tr("ON") if st["ignition"] else tr("OFF")))

@@ -15,7 +15,8 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
 class TestLatControl:
 
-  @parameterized.expand([(HONDA.HONDA_CIVIC, LatControlPID), (TOYOTA.TOYOTA_RAV4, LatControlTorque),
+  # this fork runs HONDA_CIVIC on torque control (modified EPS firmware); HONDA_PILOT keeps the PID coverage
+  @parameterized.expand([(HONDA.HONDA_PILOT, LatControlPID), (HONDA.HONDA_CIVIC, LatControlTorque), (TOYOTA.TOYOTA_RAV4, LatControlTorque),
                          (NISSAN.NISSAN_LEAF, LatControlAngle), (GM.CHEVROLET_BOLT_EUV, LatControlTorque)])
   def test_saturation(self, car_name, controller):
     CarInterface = interfaces[car_name]

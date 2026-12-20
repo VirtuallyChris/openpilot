@@ -25,7 +25,7 @@ FRICTION_RANGE = (0.0, 0.3)
 
 
 def _in_range(value, bounds) -> bool:
-  return bounds[0] <= value <= bounds[1]
+  return bool(bounds[0] <= value <= bounds[1])
 
 
 def is_valid_tune(lat_accel_factor: float, friction: float) -> bool:

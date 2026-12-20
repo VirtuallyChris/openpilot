@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import time
+from typing import Any
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
@@ -33,7 +34,7 @@ POLL_S = 0.2
 APP_ID_RE = re.compile(r"Application Software ID = (.*)")
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
-_tools = None
+_tools: Any = None
 
 
 def eps_tools():
@@ -102,9 +103,9 @@ class EpsFlasher:
     self.params = params
     self.tools = eps_tools()
     self.name = params.get(REQUEST) or ""
-    self.path = None
+    self.path: str | None = None
     self.bus = None
-    self.app_id = None
+    self.app_id: str | None = None
     self.panda = None
     self.diag_mode = False  # the bus probe and eps-update.py switch the panda to ELM327
     self.result = "exited before flashing; nothing was written to the EPS"
@@ -137,18 +138,20 @@ class EpsFlasher:
         self.params.remove(COMMAND)
         if cmd in allowed:
           self.log(f"> {cmd}")
-          return cmd
+          return str(cmd)
       if poll is not None:
         poll()
       time.sleep(POLL_S)
 
   def run_eps_update(self, danger: bool) -> tuple[int, str]:
+    assert self.path is not None
     rel = os.path.relpath(self.path, EPS_TOOLS)
     cmd = self.tools.run_eps_update(rel, self.bus, danger=danger, seed_timeout=SEED_TIMEOUT_S)
     env = self.tools.subprocess_env()
     env["PYTHONUNBUFFERED"] = "1"
     self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
     proc = subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert proc.stdout is not None
     lines, buf, last_pct, state_pct = [], b"", -5, -1
     while True:
       chunk = os.read(proc.stdout.fileno(), 4096)
