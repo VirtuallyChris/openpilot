@@ -32,13 +32,13 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
-# Honda Civic with modified EPS firmware (civic-nidec-eps v3, P gain x4, torque cap 3500): the EPS servo plus the
-# full low-speed KP limit-cycles after a sharp correction in a closed-loop sim of the decompiled firmware. Scale KP
-# by (speed breakpoints, scale) and keep latAccelFactor (lower = more torque per lat accel) at or above the floor
-# torqued is allowed to learn down to; both stable in the sim with ~30% margin.
+# Honda Civic with modified EPS firmware (civic-nidec-eps v4, 4x torque table, torque cap 3500): in a closed-loop sim of
+# the decompiled firmware, the full low-speed KP oscillates in tight turns if the steering is light and the EPS responds
+# late. Scale KP by (speed breakpoints, scale) and keep latAccelFactor (lower = more torque per lat accel) at or above
+# the floor: with both, v4 stays close to the stock firmware's margin.
 CIVIC_EPS_MOD = "HONDA_CIVIC"
 CIVIC_KP_SCALE = ([10.0, 15.0], [0.5, 1.0])
-CIVIC_MIN_LAT_ACCEL_FACTOR = 6.5
+CIVIC_MIN_LAT_ACCEL_FACTOR = 7.5
 
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt):

@@ -1,10 +1,10 @@
 __pycache__/
 *.py[cod]
 .venv/
-# This fork ships the Civic stock recovery image and the v3 modified image in rwd/; other firmware stays local.
+# This fork ships the Civic stock recovery image and the v4 modified image in rwd/; other firmware stays local.
 *.[rR][wW][dD]
 !rwd/Civic Stock (eps-tools).rwd
-!rwd/civic_steer0_4x_linear_v3_p4x_d1774_f1152_cap3500.rwd
+!rwd/civic_steer0_4x_linear_v4_cap3500.rwd
 user.bin
 user_patched.bin
 user_patched.enc

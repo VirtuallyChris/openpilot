@@ -15,12 +15,12 @@ from openpilot.common.params import Params
 
 CAR = "HONDA_CIVIC"
 PARAM = "CivicTorqueTune"
-# command map the tune was learned on (opendbc honda/interface.py). Tunes locked in on the old linear 0-3840 map
-# are ~2x off on the linearized one, so they are ignored.
-COMMAND_MAP = "v3-linearized"
+# EPS firmware and command map the tune was learned on (opendbc honda/interface.py). Tunes locked in on another one
+# don't carry over, so they are ignored.
+COMMAND_MAP = "v4-linearized"
 # sanity bounds for a locked-in tune. The floor matches latcontrol_torque's CIVIC_MIN_LAT_ACCEL_FACTOR: lower is
-# more torque per lat accel, and the sim of the v3 servo needs margin there.
-LAT_ACCEL_FACTOR_RANGE = (6.5, 30.0)
+# more torque per lat accel, and the sim of the v4 servo needs margin there.
+LAT_ACCEL_FACTOR_RANGE = (7.5, 30.0)
 FRICTION_RANGE = (0.0, 0.3)
 LEARNED_LAT_ACCEL_FACTOR_MIN = 0.7 * LAT_ACCEL_FACTOR_RANGE[0]  # torqued's window around a tune locked in at the floor
 

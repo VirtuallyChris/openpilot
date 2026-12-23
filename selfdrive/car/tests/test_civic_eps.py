@@ -7,9 +7,9 @@ from opendbc.car.honda import nidec_long
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
 from openpilot.selfdrive.car import civic_tune, eps_flashd
-from openpilot.selfdrive.car.eps_flashd import COMMAND, REQUEST, STATE
+from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE
 
-IMAGE = "civic_steer0_4x_linear_v3_p4x_d1774_f1152_cap3500.rwd"
+IMAGE = "civic_steer0_4x_linear_v4_cap3500.rwd"
 
 
 class FakeParams(dict):
@@ -30,7 +30,7 @@ def test_longitudinal_gets_the_plan():
   assert nidec_long.NidecLongController(CP, CarControllerParams(CP)).plan_sm is not None
 
 
-@pytest.mark.parametrize("learned, locked", [(9.1234, 9.123), (6.3, 6.5), (4.6, 6.5), (4.0, None), (99.0, None)])
+@pytest.mark.parametrize("learned, locked", [(9.1234, 9.123), (6.3, 7.5), (5.3, 7.5), (5.2, None), (99.0, None)])
 def test_lock_in(learned, locked):
   msg = messaging.new_message('liveTorqueParameters', valid=True)
   msg.liveTorqueParameters.liveValid = True
@@ -108,6 +108,34 @@ class TestEpsFlasher:
     assert marker.exists()
     assert f.steps == ["stopping", "flashing", "flash_failed"]
     assert self.params[STATE]["at_risk"] and self.params[STATE]["step"] == "finished"
+
+  def test_software_id_is_kept_for_a_retry(self, monkeypatch):
+    t = eps_flashd.eps_tools()
+    outputs = iter([f"{t.REAL_CLIENT_MARKER}\n{t.UNLOCK_ID_MARKER}39990,TBA,A030\n{t.DRY_RUN_OK_MARKER}",
+                    f"{t.WARNING_MARKER}the EPS didn't confirm the reset"])
+    last_ids = []
+
+    def cmd(*args, last_id=None, **kw):
+      last_ids.append(last_id)
+      return [sys.executable, "-c", f"print({next(outputs)!r})"]
+    monkeypatch.setattr(t, "run_eps_update", cmd)
+    monkeypatch.setattr(t, "last_app_id", lambda: "39990-TBA-A020")
+    f = self.flasher(["flash", "exit"])
+    f.path, f.bus = eps_flashd.image_path(IMAGE), 1
+    assert f.dry_run() == f.ready
+    assert self.params[APP_ID] == "39990,TBA,A030"
+    assert f.flash() == f.done
+    assert last_ids == ["39990-TBA-A020", "39990,TBA,A030"]
+    f.done()
+    assert "didn't confirm the reset" in self.params[STATE]["detail"]
+
+  def test_images_stay_available_when_the_eps_reports_no_id(self, monkeypatch):
+    t = eps_flashd.eps_tools()
+    for car_fw, last_id, compatible in (("\xff" * 16, "39990-TBA-A030", True), (None, None, None), ("39990-TLA-A040", "39990-TBA-A030", False)):
+      monkeypatch.setattr(t, "car_eps_fw", lambda fw=car_fw: fw)
+      monkeypatch.setattr(t, "last_app_id", lambda i=last_id: i)
+      _, images = eps_flashd.list_images()
+      assert images and all(i["valid"] and i["compatible"] is compatible for i in images)
 
   def test_crash_outside_a_write_is_an_ordinary_error(self):
     f = self.flasher(["continue", "exit"])

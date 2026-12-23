@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -9,11 +10,12 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import check_rwd  # noqa: E402
+from app_id import pick_app_id  # noqa: E402
 from rwd_format.x5a import x5a  # noqa: E402
 
 
@@ -25,7 +27,9 @@ def load(name, filename):
 
 
 class Negative(Exception):
-    pass
+    def __init__(self, message, error_code=None):
+        super().__init__(message)
+        self.error_code = error_code
 
 
 class Timeout(Exception):
@@ -51,11 +55,11 @@ def dependencies():
             'opendbc.car.structs': structs, 'tqdm': types.SimpleNamespace(tqdm=Mock())}
 
 
-def image(length=0x4c000, key=b'\x01\x02\x03', ids=1, secrets=1):
+def image(length=0x4c000, key=b'\x01\x02\x03', ids=1, secrets=1, software_id=b'A'):
     inverse = {v: k for k, v in check_rwd.DECRYPT_LOOKUP.items()}
     payload = bytes([inverse[0]]) * length
     # Six headers: target ECU, matching software ID, seed secret, encryption key.
-    header = (b'\x00\x00\x01\x01\x30' + bytes([ids]) + b'\x01A' * ids +
+    header = (b'\x00\x00\x01\x01\x30' + bytes([ids]) + (bytes([len(software_id)]) + software_id) * ids +
               bytes([secrets]) + (b'\x06' + b'\x00' * 6) * secrets + b'\x01\x03' + key)
     body = b'\x5a\x0d\x0a' + header + struct.pack('!II', 0x10000, length) + payload
     return body + struct.pack('<I', sum(body) & 0xffffffff)
@@ -426,3 +430,118 @@ class FlashTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class InterruptedFlashTests(unittest.TestCase):
+    """eps-update.py --danger against a scripted EPS."""
+    EPS_ID = b'39990-TBA-A030'
+
+    def setUp(self):
+        self.modules = dependencies()
+        # dependencies() numbers each enum by position, so erase and the dependency check differ
+        self.eps = Mock()
+        self.eps.read_data_by_identifier.return_value = self.EPS_ID + b'\x00\x00'
+        self.eps.security_access.return_value = b'\x00\x01'
+        self.eps.request_download.return_value = 0x4002
+        self.eps.routine_control.return_value = b''
+
+    def update(self, *args):
+        # A plain namespace, so eps-update's mock-client guard doesn't trip.
+        self.modules['opendbc.car.uds'].UdsClient.return_value = types.SimpleNamespace(**{
+            name: getattr(self.eps, name) for name in ('read_data_by_identifier', 'security_access', 'tester_present',
+            'diagnostic_session_control', 'routine_control', 'write_data_by_identifier', 'request_download', 'transfer_data',
+            'request_transfer_exit', 'ecu_reset')})
+        self.modules['tqdm'].tqdm = MagicMock()
+        with tempfile.TemporaryDirectory(dir=TOOLS / 'tests') as folder:
+            path = Path(folder) / 'test.rwd'
+            path.write_bytes(image(software_id=self.EPS_ID))
+            with patch.dict(sys.modules, self.modules), \
+                 patch.object(sys, 'argv', ['eps-update.py', str(path), '--danger', *args]), \
+                 patch('time.sleep'), contextlib.redirect_stdout(io.StringIO()) as output:
+                try:
+                    runpy.run_path(str(TOOLS / 'eps-update.py'), run_name='__main__')
+                    code = 0
+                except SystemExit as e:
+                    code = e.code or 0
+        return code, output.getvalue()
+
+    def test_normal_flash(self):
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertIn('Unlocking as software ID 39990,TBA,A030', output)
+        self.assertNotIn('WARNING: ', output)
+        self.eps.transfer_data.assert_called()
+
+    def test_eps_without_an_id_unlocks_with_the_last_known_one(self):
+        for app_id in (b'\xff' * 16, b'\x00' * 16, b'', Negative('request out of range'), Timeout('no response')):
+            with self.subTest(app_id=app_id):
+                self.eps.read_data_by_identifier.side_effect = [app_id]
+                code, output = self.update('--last-app-id', '39990,TBA,A030')
+                self.assertEqual(code, 0, output)
+                self.assertIn("isn't reporting a valid software ID", output)
+                self.eps.security_access.reset_mock()
+                self.eps.read_data_by_identifier.side_effect = [app_id]
+                code, output = self.update()
+                self.assertEqual(code, 1)
+                self.assertIn('--last-app-id', output)
+                self.eps.security_access.assert_not_called()
+
+    def test_another_eps_is_refused_before_unlocking(self):
+        self.eps.read_data_by_identifier.return_value = b'39990-TLA-A040'
+        code, output = self.update('--last-app-id', '39990-TBA-A030')
+        self.assertEqual(code, 1)
+        self.assertIn("Couldn't find software seed", output)
+        self.eps.security_access.assert_not_called()
+
+    def test_unanswered_reset_is_not_a_failed_flash(self):
+        self.eps.ecu_reset.side_effect = Timeout('no response')
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertIn("WARNING: the EPS didn't confirm the reset", output)
+
+    def test_dependency_check_status(self):
+        self.eps.routine_control.return_value = b'\x01'
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertIn('returned status 01', output)
+        self.eps.routine_control.side_effect = [b'', Negative('conditions not correct')]  # erase, dependency check
+        self.assertEqual(self.update()[0], 1)
+
+    def test_rejected_key_says_not_to_retry(self):
+        self.eps.security_access.side_effect = [b'\x00\x01', Negative('invalid key', 0x35)]
+        code, output = self.update()
+        self.assertEqual(code, 1)
+        self.assertIn("Don't keep retrying", output)
+        self.eps.routine_control.assert_not_called()
+
+
+class AppIdTests(unittest.TestCase):
+    def setUp(self):
+        self.flash = load('eps_flash_app_id_test', 'flash.py')
+
+    def test_pick_and_compatibility(self):
+        supported = {'39990,TBA,A020', '39990,TBA,A030'}
+        for live, last, picked, compatible in (
+            ('39990-TBA-A030\x00\x00', None, '39990,TBA,A030', True),
+            (None, '39990-TBA-A030', '39990,TBA,A030', True),
+            ('\xff' * 16, '39990-TBA-A020', '39990,TBA,A020', True),
+            ('39990-TLA-A040', '39990-TBA-A030', None, False),
+            (None, '39990-TLA-A040', None, False),
+            ('\xff' * 16, None, None, None),
+            (None, None, None, None)):
+            with self.subTest(live=live, last=last):
+                self.assertEqual(pick_app_id(live, last, supported), picked)
+                self.assertIs(self.flash.is_compatible(live, last, supported), compatible)
+        self.assertIsNone(self.flash.is_compatible('39990-TBA-A030', None, None))
+
+    def test_dry_run_saves_the_id_for_a_retry(self):
+        output = '\n'.join((self.flash.REAL_CLIENT_MARKER, 'Unlocking as software ID 39990,TBA,A030', self.flash.DRY_RUN_OK_MARKER))
+        with tempfile.TemporaryDirectory(dir=TOOLS / 'tests') as folder:
+            path = os.path.join(folder, 'EpsFlashAppId')
+            with patch.object(self.flash, 'LAST_APP_ID_PATH', path), \
+                 patch.object(self.flash, 'car_eps_fw', return_value='39990-TBA-A020'), \
+                 patch.object(self.flash, 'run_and_tee', return_value=(0, output)), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.flash.last_app_id(), '39990-TBA-A020')
+                self.flash.run_dry_run('test.rwd', 1, {}, 'test')
+                self.assertEqual(self.flash.last_app_id(), '39990,TBA,A030')

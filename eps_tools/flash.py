@@ -51,6 +51,11 @@ REAL_CLIENT_MARKER = "Using real client"
 # Printed by eps-update.py when the security-access seed stayed refused for the
 # whole --seed-timeout window.
 SEED_LOCKOUT_MARKER = "still refused"
+# Printed by eps-update.py: the software ID it unlocks with, and problems that don't fail the flash.
+UNLOCK_ID_MARKER = "Unlocking as software ID "
+WARNING_MARKER = "WARNING: "
+# The software ID the EPS reported at the last successful dry run (openpilot param, also written by eps_flashd).
+LAST_APP_ID_PATH = "/data/params/d/EpsFlashAppId"
 # Normal-use seed-retry window (mirrors eps-update.py's DEFAULT_SEED_TIMEOUT_S) and
 # how much longer each interactive "keep waiting?" extension waits.
 DEFAULT_SEED_TIMEOUT_S = 120.0
@@ -61,6 +66,7 @@ PROBE_BUSES = (0, 1)
 
 sys.path.insert(0, HERE)
 import check_rwd  # noqa: E402  (reuse the validated checksum logic)
+from app_id import is_part_number, norm_id, pick_app_id  # noqa: E402
 
 
 def subprocess_env():
@@ -90,11 +96,47 @@ def find_images():
     return sorted(files)
 
 
-def norm_fw(s):
-    """Normalize a part number for matching: '-'/',' interchangeable, strip NULs/space."""
-    if isinstance(s, (bytes, bytearray)):
-        s = bytes(s).decode("latin-1", "replace")
-    return s.replace("-", ",").strip("\x00").strip()
+def last_app_id():
+    """The software ID saved at the last successful dry run, else the one in the last fingerprint, else None."""
+    try:
+        with open(LAST_APP_ID_PATH) as f:
+            saved = f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        saved = None
+    if is_part_number(saved):
+        return saved
+    fingerprinted = car_eps_fw()
+    return fingerprinted if is_part_number(fingerprinted) else None
+
+
+def unlock_id(output):
+    """The software ID eps-update.py unlocked with, from its output."""
+    ids = [line.split(UNLOCK_ID_MARKER, 1)[1].strip() for line in output.splitlines() if UNLOCK_ID_MARKER in line]
+    return ids[-1] if ids else None
+
+
+def save_app_id(app_id):
+    """Keep the ID from a dry run, so a retry can unlock the EPS even if it stops reporting one."""
+    if not app_id or not os.path.isdir(os.path.dirname(LAST_APP_ID_PATH)):
+        return
+    try:
+        with open(LAST_APP_ID_PATH + ".tmp", "w") as f:
+            f.write(app_id)
+        os.replace(LAST_APP_ID_PATH + ".tmp", LAST_APP_ID_PATH)
+    except OSError as e:
+        print(f"Couldn't save the EPS software ID ({e}). Note it down: {app_id}")
+
+
+def is_compatible(car_fw, last_known, supported):
+    """Whether an image is for this EPS, None if that isn't known.
+
+    A blank or garbled ID after an interrupted flash must not hide the image that repairs it.
+    """
+    if supported is None:
+        return None
+    if pick_app_id(car_fw, last_known, supported) is not None:
+        return True
+    return False if is_part_number(car_fw) or is_part_number(last_known) else None
 
 
 def car_eps_fw():
@@ -134,7 +176,7 @@ def rwd_supported_versions(path):
     try:
         from rwd_format.x5a import x5a
         fw = x5a(open(path, "rb").read())
-        return {norm_fw(bytes(v.value)) for v in fw.file_headers[3].values}
+        return {norm_id(bytes(v.value)) for v in fw.file_headers[3].values}
     except Exception:
         return None
 
@@ -265,13 +307,15 @@ def stop_openpilot():
     print("  done.\n")
 
 
-def run_eps_update(rel_path, bus, danger, seed_timeout=None):
+def run_eps_update(rel_path, bus, danger, seed_timeout=None, last_id=None):
     # Never passes --skip-checksum: the guided flow only flashes validated images.
     cmd = [sys.executable, EPS_UPDATE, rel_path, "-b", str(bus)]
     if danger:
         cmd.append("--danger")
     if seed_timeout is not None:
         cmd += ["--seed-timeout", str(seed_timeout)]
+    if last_id:
+        cmd += ["--last-app-id", last_id]
     return cmd
 
 
@@ -373,7 +417,7 @@ def run_dry_run(rel, bus, env, name, seed_timeout=None):
     while True:
         print(f"\n=== DRY RUN: {name} (validates + auth flow, stops before erase) ===\n")
         rc, combined = run_and_tee(
-            run_eps_update(rel, bus, danger=False, seed_timeout=effective), env)
+            run_eps_update(rel, bus, danger=False, seed_timeout=effective, last_id=last_app_id()), env)
         # Mock UDS client also reaches the safe-abort marker; require a real Panda.
         if REAL_CLIENT_MARKER not in combined:
             exit_with_op_stopped(
@@ -396,6 +440,7 @@ def run_dry_run(rel, bus, env, name, seed_timeout=None):
                 "\nDry run did NOT reach the safe abort point — NOT flashing. Review the output above."
             )
         break
+    save_app_id(unlock_id(combined))
     print("Dry run completed — no erase or programming performed.")
     print("Note: some EPS units lock security access briefly after a dry run.")
     print("If the real flash fails with a security/timeout error, wait with the ignition ON, then retry.")
@@ -403,7 +448,7 @@ def run_dry_run(rel, bus, env, name, seed_timeout=None):
 
 def run_real_flash(rel, bus, env, name, seed_timeout=None):
     print(f"\n=== FLASHING: {name} (bus {bus}) ===\n")
-    return subprocess.run(run_eps_update(rel, bus, danger=True, seed_timeout=seed_timeout),
+    return subprocess.run(run_eps_update(rel, bus, danger=True, seed_timeout=seed_timeout, last_id=last_app_id()),
                           env=env, cwd=HERE).returncode
 
 
@@ -456,10 +501,11 @@ def main():
 
     # Filter to images compatible with the car's current EPS firmware.
     car_fw = car_eps_fw()
-    car_norm = norm_fw(car_fw) if car_fw else None
-    if car_norm:
-        print(f"Detected EPS firmware: {car_fw}")
-        compatible = [f for f in images if (sv := rwd_supported_versions(f)) and car_norm in sv]
+    if not is_part_number(car_fw):
+        car_fw = last_app_id()  # unread, or garbled by an interrupted flash
+    if car_fw:
+        print(f"EPS firmware: {car_fw}")
+        compatible = [f for f in images if is_compatible(car_fw, None, rwd_supported_versions(f))]
         if compatible:
             hidden = len(images) - len(compatible)
             extra = f"  ({hidden} incompatible image(s) hidden)" if hidden else ""

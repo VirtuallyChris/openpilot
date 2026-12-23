@@ -37,6 +37,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DoReboot", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DoShutdown", {CLEAR_ON_MANAGER_START, BOOL}},
     {"DoUninstall", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"EpsFlashAppId", {PERSISTENT, STRING}},
     {"EpsFlashCommand", {CLEAR_ON_MANAGER_START, STRING}},
     {"EpsFlashRequest", {CLEAR_ON_MANAGER_START, STRING}},
     {"EpsFlashState", {CLEAR_ON_MANAGER_START, JSON}},

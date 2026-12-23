@@ -6,10 +6,12 @@ import time
 import tqdm
 import traceback
 from argparse import ArgumentParser
+from app_id import norm_id, pick_app_id
 from opendbc.car.structs import CarParams
 from rwd_format.x5a import x5a
 from panda import Panda
-from opendbc.car.uds import UdsClient, SESSION_TYPE, ACCESS_TYPE, ROUTINE_CONTROL_TYPE, ROUTINE_IDENTIFIER_TYPE, DATA_IDENTIFIER_TYPE, RESET_TYPE, NegativeResponseError
+from opendbc.car.uds import UdsClient, SESSION_TYPE, ACCESS_TYPE, ROUTINE_CONTROL_TYPE, ROUTINE_IDENTIFIER_TYPE, DATA_IDENTIFIER_TYPE, RESET_TYPE, \
+                            MessageTimeoutError, NegativeResponseError
 from unittest import mock
 
 # Honda EPS firmware decryption-key DID. Not present in stock opendbc
@@ -21,6 +23,7 @@ FLASH_DECRYPTION_KEY = 0xF101
 # deliberately absent: re-sending a key increments the ECU's failed-attempt
 # counter and restarts the timer, making the lockout worse.
 SEED_DELAY_NRCS = {0x36: 'exceed number of attempts', 0x37: 'required time delay not expired'}
+INVALID_KEY_NRC = 0x35
 SEED_RETRY_INTERVAL_S = 10.0
 DEFAULT_SEED_TIMEOUT_S = 120.0
 # The EPS refuses security access for a period after power-up and immediately
@@ -82,22 +85,28 @@ def get_uds_client(can_addr, bus, use_mock=False):
 
   return uds_client
 
-def _normalize_app_id(value):
-  # TRW/Honda software IDs use '-' and ',' interchangeably as field separators,
-  # and the ECU reports them differently than they're stored in the .rwd headers
-  # (e.g. ECU 'b39990,TRW,A020' or a modded 'b39990-TLA,A040' vs header
-  # 'b39990-TLA-A040'). Normalize both separators to ',' and drop trailing NULs
-  # so the seed lookup matches on content.
-  return value.replace(b'-', b',').rstrip(b'\x00')
+def read_app_id(uds_client):
+  """The software ID the EPS reports, or None. It may not have one to report after an interrupted flash."""
+  try:
+    app_id = uds_client.read_data_by_identifier(DATA_IDENTIFIER_TYPE.APPLICATION_SOFTWARE_IDENTIFICATION)
+  except (MessageTimeoutError, NegativeResponseError) as e:
+    print(f"Application Software ID could not be read ({e})")
+    return None
+  print(f"Application Software ID = {app_id}")
+  return app_id
 
-def get_seed_secret(fw, app_id):
+def get_seed_secret(fw, app_id, last_app_id=None):
+  """The image's security-access secret for this EPS, looked up by software ID (see app_id.py)."""
   headers = fw.file_headers
-  target = _normalize_app_id(app_id)
-  for i in range(len(headers[4].values)):
-    if _normalize_app_id(headers[3].values[i].value) == target:
-      return headers[4].values[i].value
-
-  raise RuntimeError(f"Couldn't find software seed for software application ID {app_id}")
+  ids = [bytes(v.value) for v in headers[3].values]
+  use = pick_app_id(app_id, last_app_id, ids)
+  if use is None:
+    raise RuntimeError(f"Couldn't find software seed for software application ID {app_id} (last known ID: {last_app_id}). "
+                       "After an interrupted flash, pass the ID the EPS had before it with --last-app-id")
+  if app_id is None or norm_id(app_id) != norm_id(use):
+    print("The EPS isn't reporting a valid software ID (can happen after an interrupted flash). Using its last known one")
+  print(f"Unlocking as software ID {norm_id(use)}")
+  return headers[4].values[ids.index(use)].value
 
 def get_can_address(fw):
   return 0x18da00f1 | struct.unpack('!B', fw.file_headers[2].values[0].value)[0] << 8
@@ -135,6 +144,27 @@ def request_seed(uds_client, timeout_s):
             f"({remaining:.0f}s of {timeout_s:.0f}s budget left)")
       time.sleep(wait)
 
+def check_dependencies(uds_client):
+  """Ask the EPS to check what was written, and show its answer.
+
+  A refused or unanswered check fails the flash. A nonzero status only warns: Honda's values aren't documented, so it
+  may not mean a bad write.
+  """
+  status = uds_client.routine_control(ROUTINE_CONTROL_TYPE.START, ROUTINE_IDENTIFIER_TYPE.CHECK_PROGRAMMING_DEPENDENCIES)
+  print(f"  the EPS answered, status bytes: {bytes(status or b'').hex() or 'none'}")
+  if any(status or b''):
+    print(f"WARNING: the EPS's own check of the new firmware returned status {bytes(status).hex()}, not zero. " +
+          "It may have rejected the write")
+  return status
+
+def reset_ecu(uds_client):
+  """The write is finished by now, so an unanswered reset (the EPS may reboot first) isn't a failed flash."""
+  try:
+    return uds_client.ecu_reset(RESET_TYPE.HARD)
+  except Exception as e:
+    print(f"WARNING: the EPS didn't confirm the reset ({e}). The write is complete, turning the ignition off resets it")
+    return None
+
 def leave_diagnostic_session(uds_client):
   """Drop back to the default session so the EPS isn't left in extended/programming."""
   try:
@@ -155,6 +185,8 @@ if __name__ == "__main__":
   parser.add_argument("--seed-timeout", default=DEFAULT_SEED_TIMEOUT_S, type=float,
                       help=f"Seconds to keep retrying the security-access seed request while the EPS "
                            f"reports a delay/lockout (default {DEFAULT_SEED_TIMEOUT_S:.0f})")
+  parser.add_argument("--last-app-id", help="Software ID the EPS last reported (e.g. 39990-TBA-A030), used to unlock it "
+                                            "only if it reports no valid one after an interrupted flash")
   args = parser.parse_args()
 
   try:
@@ -175,13 +207,13 @@ if __name__ == "__main__":
 
   debug_output = list()
 
-  print("tester present ...")
-  uds_client.tester_present()
-
   try:
+    print("tester present ...")
+    uds_client.tester_present()
+
     print("Getting software version")
-    app_id = uds_client.read_data_by_identifier(DATA_IDENTIFIER_TYPE.APPLICATION_SOFTWARE_IDENTIFICATION)
-    print(f"Application Software ID = {app_id}")
+    app_id = read_app_id(uds_client)
+    secret_key = get_seed_secret(fw, app_id, args.last_app_id)
 
     print("Set diagnostic session type to 3 (extended diagnostic)")
     data = uds_client.diagnostic_session_control(SESSION_TYPE.EXTENDED_DIAGNOSTIC)
@@ -191,7 +223,6 @@ if __name__ == "__main__":
     print("Security access request key for seed 1")
     data = request_seed(uds_client, args.seed_timeout)
     debug_output = debug_output + [data]
-    secret_key = get_seed_secret(fw, app_id)
     if data is None:
       raise ValueError("Security access request returned no seed data")
     key = calculate_session_key(secret_key, data[-2:])
@@ -243,11 +274,11 @@ if __name__ == "__main__":
     debug_output = debug_output + [data]
 
     print("Checking programming dependencies")
-    data = uds_client.routine_control(ROUTINE_CONTROL_TYPE.START, ROUTINE_IDENTIFIER_TYPE.CHECK_PROGRAMMING_DEPENDENCIES)
+    data = check_dependencies(uds_client)
     debug_output = debug_output + [data]
 
     print("Resetting ECU")
-    data = uds_client.ecu_reset(RESET_TYPE.HARD)
+    data = reset_ecu(uds_client)
     debug_output = debug_output + [data]
 
   except Exception as e:
@@ -256,6 +287,8 @@ if __name__ == "__main__":
       print(str(e))
     else:
       print(traceback.format_exc())
+      if isinstance(e, NegativeResponseError) and getattr(e, "error_code", None) == INVALID_KEY_NRC:
+        print("The EPS rejected the unlock key. Don't keep retrying: each wrong key counts toward its security lockout.")
     if not isinstance(uds_client, mock.Mock):
       leave_diagnostic_session(uds_client)
     # Dry-run intentionally raises here; treat that as success. Any other failure

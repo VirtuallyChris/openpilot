@@ -9,7 +9,6 @@ EpsFlashCommand. Only this daemon clears EpsFlashRequest, and never while eps-up
 hand the panda back to pandad mid-flash. If the daemon dies, the manager restarts it: EpsFlashState's at_risk says a
 write had started, and it resumes at the failed-flash step.
 """
-import ast
 import contextlib
 import importlib.util
 import os
@@ -25,6 +24,9 @@ from openpilot.common.swaglog import cloudlog
 EPS_TOOLS = os.path.join(BASEDIR, "eps_tools")
 LOG_PATH = "/data/eps_flash.log" if os.path.isdir("/data") else "/tmp/eps_flash.log"
 REQUEST, COMMAND, STATE = "EpsFlashRequest", "EpsFlashCommand", "EpsFlashState"
+# The software ID from the last successful dry run. An interrupted write can leave the EPS without one, and the retry
+# (after a reboot too, or with the other image) needs it to pick the unlock secret.
+APP_ID = "EpsFlashAppId"
 
 # eps-update.py keeps re-requesting the security-access seed while the EPS delay timer runs (common right after a
 # dry run or power-up). flash.py asks to extend 120 s at a time; here the screen shows each attempt instead.
@@ -32,7 +34,6 @@ SEED_TIMEOUT_S = 600
 PANDAD_EXIT_TIMEOUT_S = 30
 LOW_VOLTAGE = 12.0
 POLL_S = 0.2
-APP_ID_RE = re.compile(r"Application Software ID = (.*)")
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
 _tools: Any = None
@@ -51,30 +52,19 @@ def eps_tools():
 def list_images() -> tuple[str | None, list[dict]]:
   """The car's EPS version from the last fingerprint, and each image's name, checksum validity and compatibility."""
   t = eps_tools()
-  car_fw = t.car_eps_fw()
-  car = t.norm_fw(car_fw) if car_fw else None
+  car_fw, last_id = t.car_eps_fw(), t.last_app_id()
   images = []
   for path in t.find_images():
-    supported = t.rwd_supported_versions(path)
     images.append({
       "name": os.path.basename(path),
       "valid": t.validate(path),
-      "compatible": None if car is None or supported is None else car in supported,
+      "compatible": t.is_compatible(car_fw, last_id, t.rwd_supported_versions(path)),
     })
-  return car_fw, images
+  return car_fw if t.is_part_number(car_fw) else last_id, images
 
 
 def image_path(name: str) -> str | None:
   return next((p for p in eps_tools().find_images() if os.path.basename(p) == name), None)
-
-
-def clean_app_id(raw: str) -> str:
-  """eps-update.py prints the ID as a bytes repr, e.g. b'39990-TBA-A030\\x00\\x00'."""
-  with contextlib.suppress(ValueError, SyntaxError):
-    value = ast.literal_eval(raw.strip())
-    if isinstance(value, bytes):
-      return value.decode("latin-1").strip("\x00").strip()
-  return raw.strip()
 
 
 def panda_in_use() -> bool:
@@ -108,6 +98,7 @@ class EpsFlasher:
     self.path: str | None = None
     self.bus = None
     self.app_id: str | None = None
+    self.warnings: list[str] = []  # from the last eps-update.py run, shown on the done screen
     self.panda = None
     self.diag_mode = False  # the bus probe and eps-update.py switch the panda to ELM327
     self.result = "exited before flashing; nothing was written to the EPS"
@@ -156,7 +147,9 @@ class EpsFlasher:
   def run_eps_update(self, danger: bool) -> tuple[int, str]:
     assert self.path is not None
     rel = os.path.relpath(self.path, EPS_TOOLS)
-    cmd = self.tools.run_eps_update(rel, self.bus, danger=danger, seed_timeout=SEED_TIMEOUT_S)
+    self.warnings = []
+    last_id = self.params.get(APP_ID) or self.tools.last_app_id()
+    cmd = self.tools.run_eps_update(rel, self.bus, danger=danger, seed_timeout=SEED_TIMEOUT_S, last_id=last_id)
     env = self.tools.subprocess_env()
     env["PYTHONUNBUFFERED"] = "1"
     self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
@@ -199,9 +192,11 @@ class EpsFlasher:
             self.log(f"  writing firmware: {pct:3d}%  {line.split('|')[-1].strip()}")
             last_pct = pct
           continue
-        if (m := APP_ID_RE.search(line)) is not None:
-          self.app_id = clean_app_id(m.group(1))
+        if (app_id := self.tools.unlock_id(line)) is not None:
+          self.app_id = app_id
           self.set_state(app_id=self.app_id)
+        if line.startswith(self.tools.WARNING_MARKER):
+          self.warnings.append(line.removeprefix(self.tools.WARNING_MARKER))
         self.log(line)
     if buf.strip():
       lines.append(buf.decode("utf-8", "replace"))
@@ -300,10 +295,12 @@ class EpsFlasher:
         detail = "The dry run failed (see the log). Nothing was erased."
       self.set_state("error", detail)
       return self.error
+    if self.app_id:
+      self.params.put(APP_ID, self.app_id)
     return self.ready
 
   def ready(self):
-    self.set_state("ready", f"Dry run passed and the EPS reports {self.app_id}. Nothing has been written yet. " +
+    self.set_state("ready", f"Dry run passed, the EPS unlocks as {self.app_id}. Nothing has been written yet. " +
                             "Tap Flash to write the firmware.")
     return self.flash if self.wait_command({"flash", "exit"}) == "flash" else self.leave
 
@@ -315,8 +312,10 @@ class EpsFlasher:
 
   def done(self):
     self.result = f"flashed successfully at {time.strftime('%H:%M')}"
-    self.set_state("done", "Turn the ignition OFF, wait 10 seconds, then tap Finish. " +
-                           "Check for an EPS light on the next start.", progress=1.0, at_risk=False)
+    detail = "Turn the ignition OFF, wait 10 seconds, then tap Finish. Check for an EPS light on the next start."
+    if self.warnings:
+      detail += "\nWarning: " + ". ".join(self.warnings) + ". If the EPS light stays on or there's no assist, flash it again."
+    self.set_state("done", detail, progress=1.0, at_risk=False)
     self.wait_command({"exit"})
     return self.leave
 
