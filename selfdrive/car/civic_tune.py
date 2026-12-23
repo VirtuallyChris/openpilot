@@ -22,6 +22,7 @@ COMMAND_MAP = "v3-linearized"
 # more torque per lat accel, and the sim of the v3 servo needs margin there.
 LAT_ACCEL_FACTOR_RANGE = (6.5, 30.0)
 FRICTION_RANGE = (0.0, 0.3)
+LEARNED_LAT_ACCEL_FACTOR_MIN = 0.7 * LAT_ACCEL_FACTOR_RANGE[0]  # torqued's window around a tune locked in at the floor
 
 
 def _in_range(value, bounds) -> bool:
@@ -70,9 +71,13 @@ def lock_in(params) -> tuple[dict | None, str]:
     return None, "no learned values yet, drive with openpilot engaged first"
   if not learned["liveValid"]:
     return None, f"learning not valid yet ({learned['calPerc']}% calibrated), keep driving"
-  if not is_valid_tune(learned["latAccelFactor"], learned["friction"]):
+  # torqued may learn below the floor (9.0 - 30% = 6.3), but the controller never uses less: lock in the floor
+  lat_accel_factor = learned["latAccelFactor"]
+  if LEARNED_LAT_ACCEL_FACTOR_MIN <= lat_accel_factor < LAT_ACCEL_FACTOR_RANGE[0]:
+    lat_accel_factor = LAT_ACCEL_FACTOR_RANGE[0]
+  if not is_valid_tune(lat_accel_factor, learned["friction"]):
     return None, "learned values are outside the sanity range, not locking in"
-  tune = {"latAccelFactor": round(learned["latAccelFactor"], 3), "friction": round(learned["friction"], 4), "map": COMMAND_MAP}
+  tune = {"latAccelFactor": round(lat_accel_factor, 3), "friction": round(learned["friction"], 4), "map": COMMAND_MAP}
   params.put(PARAM, tune)
   return tune, "locked in, applies on the next drive"
 

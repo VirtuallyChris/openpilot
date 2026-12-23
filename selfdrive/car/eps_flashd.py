@@ -6,7 +6,8 @@ manager stops pandad and runs this daemon instead, so it owns the panda while th
 eps_tools/flash.py: wait for ignition ON, find the EPS bus, run eps-update.py's dry run, flash on the UI's
 confirmation, and write every line of output to LOG_PATH for the screen. Commands come back through
 EpsFlashCommand. Only this daemon clears EpsFlashRequest, and never while eps-update.py runs, so the manager can't
-hand the panda back to pandad mid-flash.
+hand the panda back to pandad mid-flash. If the daemon dies, the manager restarts it: EpsFlashState's at_risk says a
+write had started, and it resumes at the failed-flash step.
 """
 import ast
 import contextlib
@@ -76,8 +77,9 @@ def clean_app_id(raw: str) -> str:
   return raw.strip()
 
 
-def pandad_running() -> bool:
-  for args in (["pgrep", "-x", "pandad"], ["pgrep", "-f", "selfdrive.pandad.pandad"]):
+def panda_in_use() -> bool:
+  """pandad, or an eps-update.py left over from a daemon that died."""
+  for args in (["pgrep", "-x", "pandad"], ["pgrep", "-f", "selfdrive.pandad.pandad"], ["pgrep", "-f", "eps-update.py"]):
     if subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
       return True
   return False
@@ -109,15 +111,23 @@ class EpsFlasher:
     self.panda = None
     self.diag_mode = False  # the bus probe and eps-update.py switch the panda to ELM327
     self.result = "exited before flashing; nothing was written to the EPS"
+    self.retry_step = self.start
     self.state = {"step": "starting", "image": self.name, "detail": "", "app_id": None, "bus": None,
-                  "ignition": None, "voltage": None, "progress": None}
-    self.log_file = open(LOG_PATH, "w")
+                  "ignition": None, "voltage": None, "progress": None, "at_risk": False}
+    # the UI clears EpsFlashState before each request, so a write in it is one a dead daemon left unfinished
+    last = params.get(STATE) or {}
+    if last.get("at_risk") and last.get("step") != "finished":
+      self.diag_mode = True
+      self.bus = last.get("bus")
+      self.state.update(at_risk=True, app_id=last.get("app_id"), bus=self.bus)
+    self.log_file = open(LOG_PATH, "a" if self.state["at_risk"] else "w")
 
   # --- plumbing ---
 
   def log(self, line: str):
-    self.log_file.write(line.rstrip() + "\n")
-    self.log_file.flush()
+    with contextlib.suppress(OSError):  # a full disk must not stop a flash
+      self.log_file.write(line.rstrip() + "\n")
+      self.log_file.flush()
     cloudlog.info(f"eps_flashd: {line.rstrip()}")
 
   def set_state(self, step: str | None = None, detail: str | None = None, **kw):
@@ -152,6 +162,19 @@ class EpsFlasher:
     self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
     proc = subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert proc.stdout is not None
+    try:
+      out = self.read_output(proc)
+    except Exception:
+      # let it finish: an unread pipe blocks it mid-write, and a retry must not share the panda with it
+      while os.read(proc.stdout.fileno(), 4096):
+        pass
+      proc.wait()
+      raise
+    rc = proc.wait()
+    self.log(f"(exit code {rc})")
+    return rc, out
+
+  def read_output(self, proc) -> str:
     lines, buf, last_pct, state_pct = [], b"", -5, -1
     while True:
       chunk = os.read(proc.stdout.fileno(), 4096)
@@ -183,9 +206,7 @@ class EpsFlasher:
     if buf.strip():
       lines.append(buf.decode("utf-8", "replace"))
       self.log(lines[-1])
-    rc = proc.wait()
-    self.log(f"(exit code {rc})")
-    return rc, "\n".join(lines)
+    return "\n".join(lines)
 
   def close_panda(self):
     if self.panda is not None:
@@ -229,15 +250,18 @@ class EpsFlasher:
   def stop_pandad(self):
     self.set_state("stopping", "Waiting for openpilot to release the panda ...")
     deadline = time.monotonic() + PANDAD_EXIT_TIMEOUT_S
-    while pandad_running():
+    while panda_in_use():
       if time.monotonic() > deadline:
-        self.set_state("error", "pandad didn't stop. Reboot the device and try again.")
+        self.set_state("error", "The panda is still in use. Tap Retry, or reboot the device if that doesn't help.")
         return self.error
       time.sleep(0.5)
     self.log("panda released")
+    if self.state["at_risk"] and self.bus is not None:
+      return self.flash_failed
     return self.ignition
 
   def ignition(self):
+    self.retry_step = self.ignition
     self.set_state("ignition", "Turn the ignition ON with the engine OFF (A/C off, charger on if you have one), " +
                                "then tap Continue.", progress=None)
     cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
@@ -284,14 +308,19 @@ class EpsFlasher:
     return self.flash if self.wait_command({"flash", "exit"}) == "flash" else self.leave
 
   def flash(self):
-    self.set_state("flashing", "Writing the firmware. Don't turn the car off or touch the device.", progress=0.0)
+    self.set_state("flashing", "Writing the firmware. Don't turn the car off or touch the device.", progress=0.0,
+                   at_risk=True)
     rc, _ = self.run_eps_update(danger=True)
-    if rc == 0:
-      self.set_state("done", "Turn the ignition OFF, wait 10 seconds, then tap Finish. " +
-                             "Check for an EPS light on the next start.", progress=1.0)
-      self.result = f"flashed successfully at {time.strftime('%H:%M')}"
-      self.wait_command({"exit"})
-      return self.leave
+    return self.done if rc == 0 else self.flash_failed
+
+  def done(self):
+    self.result = f"flashed successfully at {time.strftime('%H:%M')}"
+    self.set_state("done", "Turn the ignition OFF, wait 10 seconds, then tap Finish. " +
+                           "Check for an EPS light on the next start.", progress=1.0, at_risk=False)
+    self.wait_command({"exit"})
+    return self.leave
+
+  def flash_failed(self):
     self.set_state("flash_failed", "The flash failed or didn't finish, so the EPS may have no assist until it's " +
                                    "flashed. Keep the ignition ON and tap Retry. If retries keep failing, flash the " +
                                    "stock recovery image instead.")
@@ -299,7 +328,7 @@ class EpsFlasher:
     return self.flash if self.wait_command({"retry", "exit"}) == "retry" else self.leave
 
   def error(self):
-    return self.ignition if self.wait_command({"retry", "exit"}) == "retry" else self.leave
+    return self.retry_step if self.wait_command({"retry", "exit"}) == "retry" else self.leave
 
   def reset_panda(self):
     """eps-update.py leaves the panda in ELM327 (diagnostics) mode; put it in silent before pandad takes over."""
@@ -323,25 +352,29 @@ class EpsFlasher:
     self.params.remove(REQUEST)
     return None
 
-  def run(self, step=None):
-    step = step or self.start
+  def crashed(self):
+    self.log("eps_flashd crashed (see cloudlog)")
+    if self.state["at_risk"]:
+      return self.flash_failed
+    self.set_state("error", "The flasher crashed. Tap Retry or Exit.")
+    return self.error
+
+  def run(self):
+    step = self.start
     while step is not None:
-      step = step()
+      try:
+        step = step()
+      except Exception:
+        cloudlog.exception("eps_flashd.failed")
+        time.sleep(1)
+        step = self.crashed
 
 
 def main():
   params = Params()
   if not params.get(REQUEST):
     return
-  flasher = EpsFlasher(params)
-  try:
-    flasher.run()
-  except Exception:
-    cloudlog.exception("eps_flashd.failed")
-    flasher.log("eps_flashd crashed (see cloudlog). Tap Exit, then flash again.")
-    flasher.set_state("error", "The flasher crashed. Tap Retry or Exit.")
-    with contextlib.suppress(Exception):
-      flasher.run(flasher.error)
+  EpsFlasher(params).run()
 
 
 if __name__ == "__main__":

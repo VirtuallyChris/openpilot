@@ -4,7 +4,7 @@ import time
 import pyray as rl
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.eps_flashd import COMMAND, LOG_PATH, REQUEST, STATE, LOW_VOLTAGE, list_images
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -15,6 +15,7 @@ from openpilot.system.ui.widgets.label import gui_label
 
 REFRESH_S = 0.25
 START_TIMEOUT_S = 15.0
+AWAKE_S = 600  # renewed on every refresh, so it only has to outlast a confirm dialog
 MARGIN = 20
 ROW_HEIGHT = 200
 BUTTON_HEIGHT = 130
@@ -120,6 +121,7 @@ class EpsFlashLayout(Widget):
     self._state: dict | None = None
     self._requested_at = 0.0
     self._last_refresh = 0.0
+    self._awake = False
     self._log: list[str] = []
     self._log_mtime = 0.0
 
@@ -138,6 +140,15 @@ class EpsFlashLayout(Widget):
   def show_event(self):
     self._load_images()
     self._refresh()
+
+  def hide_event(self):
+    self._keep_awake(False)
+
+  def _keep_awake(self, awake: bool):
+    """The interactive timeout leaves settings and turns the display off, which would hide a running flash."""
+    if awake or self._awake:
+      device.set_override_interactive_timeout(AWAKE_S if awake else None)
+    self._awake = awake
 
   def _load_images(self):
     try:
@@ -221,7 +232,7 @@ class EpsFlashLayout(Widget):
     gui_app.set_modal_overlay(ConfirmDialog(text, tr("Flash"), rich=True), callback=confirm)
 
   def _exit_prompt(self):
-    if self._step() != "flash_failed":
+    if not (self._state or {}).get("at_risk"):
       self._send("exit")
       return
 
@@ -243,6 +254,7 @@ class EpsFlashLayout(Widget):
   def _render(self, rect: rl.Rectangle):
     if time.monotonic() - self._last_refresh > REFRESH_S:
       self._refresh()
+      self._keep_awake(self._flash_mode())
     if self._flash_mode():
       self._render_flash(rect)
     else:
