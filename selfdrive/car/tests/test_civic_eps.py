@@ -9,7 +9,7 @@ from opendbc.car.honda.values import CAR, CarControllerParams
 from openpilot.selfdrive.car import civic_tune, eps_flashd
 from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE
 
-IMAGE = "civic_steer0_4x_linear_v4_cap3500.rwd"
+IMAGE = "civic_steer0_v5_cap3500.rwd"
 
 
 class FakeParams(dict):

@@ -292,7 +292,7 @@ def main(demo=False):
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
 
-  DH = DesireHelper()
+  DH = DesireHelper(turn_desires=CP.carFingerprint == "HONDA_CIVIC")  # only its modified EPS can make the turn
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame

@@ -6,6 +6,7 @@ from cereal import log
 from opendbc.car.lateral import FRICTION_THRESHOLD, get_friction
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.controls.lib.civic_low_speed import CivicLowSpeedSteer
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
 
@@ -32,13 +33,14 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
-# Honda Civic with modified EPS firmware (civic-nidec-eps v4, 4x torque table, torque cap 3500): in a closed-loop sim of
-# the decompiled firmware, the full low-speed KP oscillates in tight turns if the steering is light and the EPS responds
-# late. Scale KP by (speed breakpoints, scale) and keep latAccelFactor (lower = more torque per lat accel) at or above
-# the floor: with both, v4 stays close to the stock firmware's margin.
+# Honda Civic with modified EPS firmware (civic-nidec-eps v5). Scale KP by (speed breakpoints, scale) and keep latAccelFactor
+# (lower = more torque per lat accel) at or above the floor: without them it shakes at low speed in a closed-loop sim of
+# the decompiled firmware, if the steering is light and the EPS responds late.
 CIVIC_EPS_MOD = "HONDA_CIVIC"
 CIVIC_KP_SCALE = ([10.0, 15.0], [0.5, 1.0])
 CIVIC_MIN_LAT_ACCEL_FACTOR = 7.5
+# civic_low_speed.py steers below the first speed, this controller above the second, blended in between (m/s)
+CIVIC_LOW_SPEED_BLEND = (9.0, 12.0)
 
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI, dt):
@@ -58,6 +60,8 @@ class LatControlTorque(LatControl):
     self.lat_accel_request_buffer = deque([0.] * self.lat_accel_request_buffer_len , maxlen=self.lat_accel_request_buffer_len)
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
+    self.min_integrator_speed = CIVIC_LOW_SPEED_BLEND[0] if self.civic_eps_mod else 5
+    self.low_speed = CivicLowSpeedSteer(CP, dt) if self.civic_eps_mod else None
 
   def limit_lat_accel_factor(self, latAccelFactor):
     return max(latAccelFactor, CIVIC_MIN_LAT_ACCEL_FACTOR) if self.civic_eps_mod else latAccelFactor
@@ -72,12 +76,26 @@ class LatControlTorque(LatControl):
     self.pid.set_limits(self.lateral_accel_from_torque(self.steer_max, self.torque_params),
                         self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
 
+  def blend_low_speed(self, output_torque, CS, VM, params, desired_curvature):
+    torque_weight = float(np.interp(CS.vEgo, CIVIC_LOW_SPEED_BLEND, [0.0, 1.0]))
+    if torque_weight == 1.0:
+      self.low_speed.reset()
+      return output_torque
+    desired_angle = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll)) + params.angleOffsetDeg
+    lateral_accel = desired_curvature * CS.vEgo ** 2 - params.roll * ACCELERATION_DUE_TO_GRAVITY - self.torque_params.latAccelOffset
+    feedforward = float(np.clip(self.torque_from_lateral_accel(lateral_accel, self.torque_params), -self.steer_max, self.steer_max))
+    # left is positive in the low speed controller, right in this one
+    low_speed_torque = -self.low_speed.update(desired_angle, CS.steeringAngleDeg, CS.steeringRateDeg, -feedforward)
+    return torque_weight * output_torque + (1.0 - torque_weight) * low_speed_torque
+
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
     if not active:
       output_torque = 0.0
       pid_log.active = False
+      if self.low_speed is not None:
+        self.low_speed.reset()
     else:
       measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
       roll_compensation = params.roll * ACCELERATION_DUE_TO_GRAVITY
@@ -104,9 +122,11 @@ class LatControlTorque(LatControl):
       ff -= self.torque_params.latAccelOffset
       ff += get_friction(error + JERK_GAIN * desired_lateral_jerk, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
 
-      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < self.min_integrator_speed
       output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)
       output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
+      if self.low_speed is not None:
+        output_torque = self.blend_low_speed(output_torque, CS, VM, params, desired_curvature)
 
       pid_log.active = True
       pid_log.p = float(self.pid.p)

@@ -2,19 +2,21 @@
 
 This fork runs a 2016-18 Honda Civic (Nidec, EPS 39990-TBA) on torque control with modified EPS
 firmware. The reverse engineering lives in the private `civic-nidec-eps` repo. The two firmware images this fork
-flashes (v4 and the stock recovery image) are in `eps_tools/rwd/`.
+flashes (v5 and the stock recovery image) are in `eps_tools/rwd/`.
 
 What's different from upstream:
 - `launch_env.sh` forces `FINGERPRINT=HONDA_CIVIC`, and the Civic always uses the modified-EPS tune.
 - opendbc (`VirtuallyChris/opendbc`): panda safety limits for the modified EPS (safety param 32:
   max 3840, 2560 above 20 m/s, rate 140/frame, driver-torque limited), torque control with a command map
-  shaped to v4's response, and starting torque params for the v4 firmware (`torque_data/override.toml`).
-- Steering stability for v4 (`latcontrol_torque.py`): half the torque controller's proportional gain below
-  10 m/s, and latAccelFactor never below 7.5 (see below).
+  shaped to v5's response, and starting torque params for the v5 firmware (`torque_data/override.toml`).
   The panda firmware is built from this safety code and reflashed automatically on first start.
+- Tight turns: a separate steering controller below about 25 mph, and the blinker asks the model for a turn
+  below 20 mph (see below).
+- Steering stability (`latcontrol_torque.py`): latAccelFactor never below 7.5, and a lower proportional gain
+  below 15 m/s (see below).
 - Settings > Steering Tune: shows what openpilot learned and locks it in (see below).
-- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v4 and stock images in `eps_tools/rwd/`.
-- Settings > EPS Firmware: flash v4 or stock from the device screen.
+- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v5 and stock images in `eps_tools/rwd/`.
+- Settings > EPS Firmware: flash v5 or stock from the device screen.
 - Gas and brake: mvl-boston's Nidec longitudinal (see below).
 
 ## Install
@@ -44,7 +46,7 @@ Then engage and confirm openpilot releases the wheel when you hold it.
 ## Flash the EPS
 
 Both firmware images ship in `eps_tools/rwd/`, so they're on the device after install:
-- `civic_steer0_4x_linear_v4_cap3500.rwd`: the modified firmware (v4).
+- `civic_steer0_v5_cap3500.rwd`: the modified firmware (v5).
 - `Civic Stock (eps-tools).rwd`: Honda's stock firmware, to go back. Don't use the original
   `Civic Stock.rwd`: its header addresses the wrong CAN ID (0x18DA03F1), so eps-tools can't reach the EPS with it.
 
@@ -68,7 +70,9 @@ driving. The log of the last run is in `/data/eps_flash.log`.
 
 Over SSH instead: `cd /data/openpilot/eps_tools && python3 flash.py` (stops openpilot, type FLASH to confirm).
 
-The starting torque params assume the v4 firmware; on stock firmware steering will feel weak.
+The steering code assumes v5. If you have an older modified firmware (v2 to v4), flash v5 before driving with this
+version: all of them report the same ID, so openpilot can't tell which one is on the EPS. On older or stock firmware
+steering is weak in turns.
 
 ## Steering Tune (lock in the learned params)
 
@@ -81,24 +85,41 @@ openpilot learns the steering response live, but only within +/-30% of its start
 Reset to Firmware Estimate goes back to the built-in starting values. Over SSH:
 `python3 -m openpilot.selfdrive.car.civic_tune [status|lock|reset]`.
 
+## Tight turns
+
+A right-angle street turn needs about a full turn of the steering wheel within 2 to 3 seconds. v4 was strong enough for
+that but not fast enough: under full command the wheel tops out near 79 deg/s. Its stiff servo also let the steering
+wheel ring on the torsion bar, and Honda's firmware takes that for a driver and backs off.
+
+- v5 firmware: a softer servo with room to turn the wheel at up to 280 deg/s. The peak force is the same as v4.
+- Below 9 m/s (20 mph), `civic_low_speed.py` plans a smooth wheel motion to the angle openpilot wants, at up to 200
+  deg/s, and computes the command that makes the servo follow it. It blends into the torque controller by 12 m/s.
+- Below 20 mph, one blinker on asks the driving model for a turn to that side for as long as it's on. Upstream only uses
+  the blinker for lane changes, above 20 mph. After the blinker goes off the model may still want the turn for up to 5
+  seconds. How well the model plans turns this way hasn't been checked. Signal when you're at the turn: too early and it
+  may pick a driveway, and it does the same when you signal to pull over.
+
+What still limits a turn: openpilot allows no curvature above 0.2 (5 m radius) and no more than 3 m/s^2 of lateral
+acceleration, and it doesn't slow down for a street corner by itself. Go in at 7 to 12 mph. Holding the wheel makes the
+EPS back off as before, but hands off the wheel now turns in much faster, and in the sim it spins back at over 300
+deg/s for a moment as the car straightens out: keep your thumbs out of the spokes.
+
+If your steering is heavier than assumed, the wheel can stop short of the angle and the car runs wide, up to 3 m in the
+sim: help it round. The low-speed controller has no integrator to push harder, because every version tried shook the
+wheel in the sim.
+
 ## Why the steering map and gains are shaped
 
 The EPS doesn't apply the commanded torque directly. Its LKAS servo reads the command as a target steering speed and
-pushes until the wheel turns that fast. v4 raises the target 4x (stock tops out near 22 deg/s, v4 near 90) and the
-torque caps to 3500, and keeps Honda's servo gains. The earlier v3 raised the servo's P gain 4x instead, which shakes
-the wheel in the sim.
-
-v4's output isn't linear in the CAN command: it's steepest near center and flattens toward the cap. So the fork:
-- maps openpilot's torque through the inverse of v4's curve (`honda/interface.py`), so torque is about linear in
-  EPS output,
+pushes in proportion to how far the wheel is from that speed. So the fork:
+- maps openpilot's torque through the inverse of v5's curve (`honda/interface.py`), so torque is about linear in
+  EPS output while the wheel is still,
 - starts latAccelFactor at 9 and keeps it at or above 7.5, live or locked in,
-- halves the torque controller's proportional gain below 10 m/s, blending back to full by 15 m/s.
+- halves the torque controller's proportional gain at 10 m/s, blending back to full by 15 m/s.
 
-This comes from a closed-loop sim of the decompiled servo with openpilot's torque controller, over a range of motor
-strengths, steering weights and EPS delays, because none of those were measured. With these settings v4 turns tighter
-than the stock firmware and wobbles about as much as stock does in the same sim. More gain tracks better on most of
-the range, but shakes in tight turns when the steering is light and the EPS responds late. Nothing here is tested on
-the road yet: make the first drive slow, in an empty lot, and treat a wobble as real: take over and report it.
+This comes from a closed-loop sim of the decompiled servo with openpilot's own code, over a range of motor strengths,
+steering weights and EPS delays, because none of those were measured. Nothing here is tested on the road yet: make the
+first drive slow, in an empty lot, and treat a wobble as real: take over and report it.
 
 Above 20 m/s the panda safety limit (2560) is below the top of the map, so full output isn't available at highway
 speed. Tunes locked in on an earlier firmware's map are ignored, so lock in again after a few drives.
