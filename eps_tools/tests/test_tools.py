@@ -474,7 +474,7 @@ class InterruptedFlashTests(unittest.TestCase):
 
     def test_eps_without_an_id_unlocks_with_the_last_known_one(self):
         for app_id in (b'\xff' * 16, b'\x00' * 16, b'', Negative('request out of range'), Timeout('no response')):
-            with self.subTest(app_id=app_id):
+            with self.subTest(app_id=repr(app_id)):
                 self.eps.read_data_by_identifier.side_effect = [app_id]
                 code, output = self.update('--last-app-id', '39990,TBA,A030')
                 self.assertEqual(code, 0, output)
