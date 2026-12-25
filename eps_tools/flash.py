@@ -156,7 +156,8 @@ def car_eps_fw():
             return None
     for p in ("/data/params/d/CarParamsPersistent", "/data/params/d/CarParams"):
         try:
-            data = open(p, "rb").read()
+            with open(p, "rb") as f:
+                data = f.read()
         except OSError:
             continue
         try:
@@ -171,11 +172,16 @@ def car_eps_fw():
     return None
 
 
+def read_rwd(path):
+    from rwd_format.x5a import x5a
+    with open(path, "rb") as f:
+        return x5a(f.read())
+
+
 def rwd_supported_versions(path):
     """Normalized set of part numbers an .rwd supports (its header[3]); None if unparseable."""
     try:
-        from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        fw = read_rwd(path)
         return {norm_id(bytes(v.value)) for v in fw.file_headers[3].values}
     except Exception:
         return None
@@ -185,8 +191,7 @@ def rwd_can_address(path):
     """UDS tester address from the .rwd (same as eps-update.get_can_address); None if unparseable."""
     try:
         import struct
-        from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        fw = read_rwd(path)
         return 0x18da00f1 | struct.unpack('!B', fw.file_headers[2].values[0].value)[0] << 8
     except Exception:
         return None
@@ -397,13 +402,12 @@ def run_and_tee(cmd, env):
     The seed request can retry for minutes against an EPS security lockout, so the
     output has to stream — a captured run looks like a hang.
     """
-    proc = subprocess.Popen(cmd, env=env, cwd=HERE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1)
     lines = []
-    for line in proc.stdout:
-        print(line, end="", flush=True)
-        lines.append(line)
-    proc.wait()
+    with subprocess.Popen(cmd, env=env, cwd=HERE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, bufsize=1) as proc:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
     return proc.returncode, "".join(lines)
 
 

@@ -111,14 +111,15 @@ class EpsFlasher:
       self.diag_mode = True
       self.bus = last.get("bus")
       self.state.update(at_risk=True, app_id=last.get("app_id"), bus=self.bus)
-    self.log_file = open(LOG_PATH, "a" if self.state["at_risk"] else "w")
+    if not self.state["at_risk"]:
+      with contextlib.suppress(OSError), open(LOG_PATH, "w"):
+        pass
 
   # --- plumbing ---
 
   def log(self, line: str):
-    with contextlib.suppress(OSError):  # a full disk must not stop a flash
-      self.log_file.write(line.rstrip() + "\n")
-      self.log_file.flush()
+    with contextlib.suppress(OSError), open(LOG_PATH, "a") as f:  # a full disk must not stop a flash
+      f.write(line.rstrip() + "\n")
     cloudlog.info(f"eps_flashd: {line.rstrip()}")
 
   def set_state(self, step: str | None = None, detail: str | None = None, **kw):
@@ -153,17 +154,17 @@ class EpsFlasher:
     env = self.tools.subprocess_env()
     env["PYTHONUNBUFFERED"] = "1"
     self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
-    proc = subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    assert proc.stdout is not None
-    try:
-      out = self.read_output(proc)
-    except Exception:
-      # let it finish: an unread pipe blocks it mid-write, and a retry must not share the panda with it
-      while os.read(proc.stdout.fileno(), 4096):
-        pass
-      proc.wait()
-      raise
-    rc = proc.wait()
+    with subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+      assert proc.stdout is not None
+      try:
+        out = self.read_output(proc)
+      except Exception:
+        # let it finish: an unread pipe blocks it mid-write, and a retry must not share the panda with it
+        while os.read(proc.stdout.fileno(), 4096):
+          pass
+        proc.wait()
+        raise
+      rc = proc.wait()
     self.log(f"(exit code {rc})")
     return rc, out
 

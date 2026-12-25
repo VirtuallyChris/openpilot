@@ -192,8 +192,19 @@ jobs:
         ${{ env.RUN }} "scons -j$(nproc)"
     - name: Run replay
       timeout-minutes: ${{ contains(runner.name, 'nsc') && (steps.dependency-cache.outputs.cache-hit == 'true') && ((steps.setup-step.outputs.duration < 18) && 1 || 2) || 20 }}
+      # The reference logs are from stock openpilot. This fork only changes the Nidec Civic (HONDA), so every other car
+      # has to match exactly. The Civic is compared without the outputs and tuning that are different on purpose.
       run: |
-        ${{ env.RUN }} "selfdrive/test/process_replay/test_processes.py -j$(nproc) && \
+        ${{ env.RUN }} "selfdrive/test/process_replay/test_processes.py -j$(nproc) --blacklist-cars HONDA && \
+                        selfdrive/test/process_replay/test_processes.py -j$(nproc) --whitelist-cars HONDA \
+                          --ignore-msgs sendcan \
+                          --ignore-fields carControl.actuators.accel carControl.actuators.steeringAngleDeg carControl.actuators.torque \
+                                          controlsState.lateralControlState controlsState.uiAccelCmd \
+                                          carOutput.actuatorsOutput.accel carOutput.actuatorsOutput.brake carOutput.actuatorsOutput.gas \
+                                          carOutput.actuatorsOutput.speed carOutput.actuatorsOutput.torqueOutputCan \
+                                          carParams.lateralParams carParams.lateralTuning carParams.maxLateralAccel \
+                                          carParams.longitudinalActuatorDelay carParams.longitudinalTuning \
+                                          carParams.safetyConfigs.0.safetyParam && \
                         chmod -R 777 /tmp/comma_download_cache"
     - name: Print diff
       id: print-diff

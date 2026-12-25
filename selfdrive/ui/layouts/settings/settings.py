@@ -21,6 +21,7 @@ SIDEBAR_WIDTH = 500
 CLOSE_BTN_SIZE = 200
 CLOSE_ICON_SIZE = 70
 NAV_BTN_HEIGHT = 110
+NAV_FONT_SIZE = 65
 PANEL_MARGIN = 50
 
 # Colors
@@ -132,11 +133,16 @@ class SettingsLayout(Widget):
       text_color = TEXT_SELECTED if is_selected else TEXT_NORMAL
       # Draw button text (right-aligned)
       panel_name = tr(panel_info.name)
-      text_size = measure_text_cached(self._font_medium, panel_name, 65)
+      font_size = NAV_FONT_SIZE
+      text_size = measure_text_cached(self._font_medium, panel_name, font_size)
+      if text_size.x > button_rect.width:
+        # shrink long names instead of running off the left edge
+        font_size = int(font_size * button_rect.width / text_size.x)
+        text_size = measure_text_cached(self._font_medium, panel_name, font_size)
       text_pos = rl.Vector2(
         button_rect.x + button_rect.width - text_size.x, button_rect.y + (button_rect.height - text_size.y) / 2
       )
-      rl.draw_text_ex(self._font_medium, panel_name, text_pos, 65, 0, text_color)
+      rl.draw_text_ex(self._font_medium, panel_name, text_pos, font_size, 0, text_color)
 
       # Store button rect for click detection
       panel_info.button_rect = button_rect
