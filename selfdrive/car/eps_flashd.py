@@ -288,9 +288,10 @@ class EpsFlasher:
                                "then tap Continue.", progress=None)
     while True:
       cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
-      if cmd == "exit" or not self.battery_low():
+      problem = self.battery_problem()
+      if cmd == "exit" or problem is None:
         break
-      self.set_state(detail=self.battery_message())
+      self.set_state(detail=problem)
     self.close_panda()
     if cmd == "exit":
       return self.leave
@@ -298,13 +299,17 @@ class EpsFlasher:
       self.log(f"ignition {'ON' if self.state['ignition'] else 'not detected'}, battery {self.state['voltage']} V")
     return self.probe
 
-  def battery_low(self) -> bool:
-    # an EPS without firmware can't wait for a better battery
-    return not self.state["at_risk"] and self.state["voltage"] is not None and self.state["voltage"] < MIN_VOLTAGE
-
-  def battery_message(self) -> str:
-    return f"The battery is at {self.state['voltage']} V, too low to flash safely (at least {MIN_VOLTAGE} V). Charge it, " + \
-           "or drive for a while and start again. Then tap Continue."
+  def battery_problem(self) -> str | None:
+    """Why it isn't safe to flash on this battery, or None."""
+    volts = self.state["voltage"]
+    if self.state["at_risk"]:
+      return None  # an EPS without firmware can't wait for a better battery
+    if volts is None:
+      return "The battery voltage can't be read from the panda yet. Wait until the screen shows it, then tap Continue."
+    if volts < MIN_VOLTAGE:
+      return f"The battery is at {volts} V, too low to flash safely (at least {MIN_VOLTAGE} V). Charge it, " + \
+             "or drive for a while and start again. Then tap Continue."
+    return None
 
   def probe(self):
     self.set_state("probing", "Looking for the EPS on CAN buses 0 and 1 ...")
@@ -344,12 +349,15 @@ class EpsFlasher:
     if self.wait_command({"flash", "exit"}) != "flash":
       return self.leave
     # the ignition may have been on for a long time by now
-    self.read_panda()
+    for _ in range(3):
+      self.read_panda()
+      if self.state["voltage"] is not None:
+        break
+      time.sleep(POLL_S)
     self.close_panda()
-    if self.battery_low():
-      message = self.battery_message()
-      self.log(message)
-      return lambda: self.ignition(message)
+    if (problem := self.battery_problem()) is not None:
+      self.log(problem)
+      return lambda: self.ignition(problem)
     return self.flash
 
   def set_unfinished_alert(self, show: bool):

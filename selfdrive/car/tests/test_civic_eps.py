@@ -202,14 +202,15 @@ class TestEpsFlasher:
     f.run()
     assert REQUEST not in self.params and self.params[STATE]["step"] == "finished"
 
-  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.4, False, True), (11.5, False, False), (None, False, True), (11.5, True, True)])
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.4, False, True), (11.5, False, False), (None, False, False), (11.5, True, True), (None, True, True)])
   def test_low_battery(self, volts, at_risk, goes_on):
     f = self.flasher(["continue", "exit"])
     f.state.update(voltage=volts, at_risk=at_risk)
     assert f.ignition() == (f.probe if goes_on else f.leave)
-    assert ("too low" in self.params[STATE]["detail"]) == (not goes_on)
+    detail = self.params[STATE]["detail"]
+    assert ("too low" in detail or "can't be read" in detail) == (not goes_on)
 
-  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (11.5, False, False), (None, False, True), (11.5, True, True)])
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (11.5, False, False), (None, False, False), (11.5, True, True), (None, True, True)])
   def test_battery_drained_before_the_write(self, volts, at_risk, goes_on):
     f = self.flasher(["flash", "exit"])
     f.state.update(voltage=12.4, at_risk=at_risk)
@@ -218,7 +219,8 @@ class TestEpsFlasher:
     assert (step == f.flash) == goes_on
     if not goes_on:
       assert step() == f.leave
-      assert f.steps == ["ready", "ignition"] and "too low" in self.params[STATE]["detail"]
+      assert f.steps == ["ready", "ignition"]
+      assert ("can't be read" if volts is None else "too low") in self.params[STATE]["detail"]
 
   def test_standalone_flasher_clears_the_warning(self, monkeypatch, tmp_path):
     t, alert = eps_flashd.eps_tools(), tmp_path / "alert"
@@ -278,6 +280,7 @@ class TestEpsFlasher:
     def crash():
       raise RuntimeError
     f.probe = crash
+    f.state["voltage"] = 12.4
     f.run()
     assert f.steps == ["stopping", "ignition", "error"]
 

@@ -55,7 +55,7 @@ Both firmware images ship in `eps_tools/rwd/`, so they're on the device after in
 On the device: **Settings > EPS Firmware**. Pick Modified or Stock, tap Start Flash with the car off, and follow
 the screen. It shows every step and the flasher's full output:
 1. openpilot hands the panda to the flasher (`selfdrive/car/eps_flashd.py`; pandad stops until you finish).
-2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V it won't flash.
+2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V, or if it can't read the voltage, it won't flash.
 3. Finds the EPS on bus 0/1, then a dry run: reads the EPS version and unlocks it, erases nothing. The EPS
    must report 39990-TBA-A000/A010/A020/A030, or the dry run fails. That ID picks the unlock key, so it's saved
    for a retry (`EpsFlashAppId` param).
