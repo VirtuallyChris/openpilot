@@ -1,10 +1,9 @@
-import json
+import re
 from Crypto.PublicKey import RSA
 from pathlib import Path
 
 from openpilot.common.params import Params
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
-from openpilot.system.athena.tests.helpers import MockResponse
 from openpilot.system.hardware.hw import Paths
 
 
@@ -29,48 +28,45 @@ class TestRegistration:
     with open(self.pub_key, "wb") as f:
       f.write(k.publickey().export_key())
 
-  def test_valid_cache(self, mocker):
+  def test_valid_cache(self):
     # if all params are written, return the cached dongle id.
     # should work with a dongle ID on either /persist/ or normal params
     self._generate_keys()
 
     dongle = "DONGLE_ID_123"
-    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
     for persist, params in [(True, True), (True, False), (False, True)]:
-      self.params.put("DongleId", dongle if params else "")
+      if params:
+        self.params.put("DongleId", dongle)
+      else:
+        self.params.remove("DongleId")
       with open(self.dongle_id, "w") as f:
         f.write(dongle if persist else "")
       assert register() == dongle
-      assert not m.called
 
-  def test_no_keys(self, mocker):
+  def test_no_keys(self):
     # missing pubkey
-    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
     dongle = register()
-    assert m.call_count == 0
     assert dongle == UNREGISTERED_DONGLE_ID
     assert self.params.get("DongleId") == dongle
 
-  def test_missing_cache(self, mocker):
-    # keys exist but no dongle id
+  def test_id_from_key(self):
+    # keys exist but no dongle id: it makes its own, always the same one
     self._generate_keys()
-    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
-    dongle = "DONGLE_ID_123"
-    m.return_value = MockResponse(json.dumps({'dongle_id': dongle}), 200)
-    assert register() == dongle
-    assert m.call_count == 1
-
-    # call again, shouldn't hit the API this time
-    assert register() == dongle
-    assert m.call_count == 1
-    assert self.params.get("DongleId") == dongle
-
-  def test_unregistered(self, mocker):
-    # keys exist, but unregistered
-    self._generate_keys()
-    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
-    m.return_value = MockResponse(None, 402)
     dongle = register()
-    assert m.call_count == 1
-    assert dongle == UNREGISTERED_DONGLE_ID
+    assert re.fullmatch("[0-9a-f]{16}", dongle)
     assert self.params.get("DongleId") == dongle
+    assert register() == dongle
+
+    for lost in (None, "", UNREGISTERED_DONGLE_ID):
+      if lost is None:
+        self.params.remove("DongleId")
+      else:
+        self.params.put("DongleId", lost)
+      assert register() == dongle
+
+  def test_no_server(self, mocker):
+    # nothing goes to comma, or anywhere
+    self._generate_keys()
+    m = mocker.patch("requests.Session.request")
+    register()
+    assert not m.called

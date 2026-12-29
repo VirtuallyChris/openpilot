@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, UTC
 from openpilot.system.hardware.hw import Paths
 from openpilot.system.version import get_version
 
-API_HOST = os.getenv('API_HOST', 'https://api.commadotai.com')
+# this fork's own server (github.com/VirtuallyChris/drives). Nothing goes to comma
+API_HOST = os.getenv('API_HOST', 'https://drives.mccammon-hq.duckdns.org')
 
 # name: jwt signature algorithm
 KEYS = {"id_rsa": "RS256",
@@ -42,8 +43,8 @@ class Api:
     return token
 
 
-def api_get(endpoint, method='GET', timeout=None, access_token=None, session=None, **params):
-  headers = {}
+def api_get(endpoint, method='GET', timeout=None, access_token=None, session=None, headers=None, json=None, **params):
+  headers = dict(headers or {})
   if access_token is not None:
     headers['Authorization'] = "JWT " + access_token
 
@@ -51,7 +52,7 @@ def api_get(endpoint, method='GET', timeout=None, access_token=None, session=Non
 
   # TODO: add session to Api
   req = requests if session is None else session
-  return req.request(method, API_HOST + "/" + endpoint, timeout=timeout, headers=headers, params=params)
+  return req.request(method, API_HOST + "/" + endpoint, timeout=timeout, headers=headers, json=json, params=params)
 
 
 def get_key_pair() -> tuple[str, str, str] | tuple[None, None, None]:

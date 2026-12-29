@@ -2379,6 +2379,19 @@ struct UploaderState {
   lastTime @4 :Float32;  # s
   lastSpeed @5 :Float32; # MB/s
   lastFilename @6 :Text;
+
+  status @7 :Status;
+
+  enum Status {
+    unknown @0;
+    allSent @1;
+    uploading @2;
+    noWifi @3;         # or a metered one
+    serverOffline @4;
+    notAllowed @5;     # waiting to be let in on the server
+    serverFull @6;
+    waiting @7;        # onroad: the big files go once parked
+  }
 }
 
 struct NavInstruction {

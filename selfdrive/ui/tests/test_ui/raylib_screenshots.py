@@ -41,8 +41,31 @@ def put_update_params(params: Params):
   params.put("UpdaterTargetBranch", BRANCH_NAME)
 
 
+def send_uploader_state(pm: PubMaster, status, left: int = 0):
+  us = messaging.new_message('uploaderState', valid=True)
+  us.uploaderState.status = status
+  us.uploaderState.rawQueueCount = int(left > 0)
+  us.uploaderState.rawQueueSize = left
+  ds = messaging.new_message('deviceState')
+  ds.deviceState.networkType = log.DeviceState.NetworkType.wifi
+  for _ in range(5):
+    pm.send('uploaderState', us)
+    pm.send('deviceState', ds)  # the sidebar updates with it
+    us.clear_write_flag()
+    ds.clear_write_flag()
+    time.sleep(0.05)
+
+
 def setup_homescreen(click, pm: PubMaster):
-  pass
+  send_uploader_state(pm, log.UploaderState.Status.allSent)
+
+
+def setup_homescreen_uploading(click, pm: PubMaster):
+  send_uploader_state(pm, log.UploaderState.Status.uploading, 3200)
+
+
+def setup_homescreen_not_allowed(click, pm: PubMaster):
+  send_uploader_state(pm, log.UploaderState.Status.notAllowed, 13500)
 
 
 def setup_homescreen_update_available(click, pm: PubMaster):
@@ -62,7 +85,7 @@ def close_settings(click, pm: PubMaster):
 
 def setup_settings_network(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 442)
+  click(278, 463)
 
 
 def setup_settings_network_advanced(click, pm: PubMaster):
@@ -72,13 +95,13 @@ def setup_settings_network_advanced(click, pm: PubMaster):
 
 def setup_settings_toggles(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 537)
+  click(278, 571)
 
 
 def setup_settings_software(click, pm: PubMaster):
   put_update_params(Params())
   setup_settings(click, pm)
-  click(278, 632)
+  click(278, 680)
 
 
 def setup_settings_software_download(click, pm: PubMaster):
@@ -103,37 +126,28 @@ def setup_settings_software_branch_switcher(click, pm: PubMaster):
   click(1984, 449)
 
 
-def setup_settings_firehose(click, pm: PubMaster):
-  setup_settings(click, pm)
-  click(278, 727)
-
-
 def setup_settings_developer(click, pm: PubMaster):
   CP = car.CarParams()
   CP.alphaLongitudinalAvailable = True  # show alpha long control toggle
   Params().put("CarParamsPersistent", CP.to_bytes())
 
   setup_settings(click, pm)
-  click(278, 822)
+  click(278, 789)
 
 
 def setup_settings_steering_tune(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 917)
+  click(278, 897)
 
 
 def setup_settings_eps_firmware(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 1012)
+  click(278, 1006)
 
 
 def setup_keyboard(click, pm: PubMaster):
   setup_settings_developer(click, pm)
   click(1930, 470)
-
-
-def setup_pair_device(click, pm: PubMaster):
-  click(1950, 800)
 
 
 def setup_offroad_alert(click, pm: PubMaster):
@@ -224,8 +238,8 @@ def setup_onroad_full_alert_long_text(click, pm: PubMaster):
 
 CASES = {
   "homescreen": setup_homescreen,
-  "homescreen_paired": setup_homescreen,
-  "homescreen_prime": setup_homescreen,
+  "homescreen_uploading": setup_homescreen_uploading,
+  "homescreen_not_allowed": setup_homescreen_not_allowed,
   "homescreen_update_available": setup_homescreen_update_available,
   "homescreen_unifont": setup_homescreen,
   "settings_device": setup_settings,
@@ -236,12 +250,10 @@ CASES = {
   "settings_software_download": setup_settings_software_download,
   "settings_software_release_notes": setup_settings_software_release_notes,
   "settings_software_branch_switcher": setup_settings_software_branch_switcher,
-  "settings_firehose": setup_settings_firehose,
   "settings_developer": setup_settings_developer,
   "settings_steering_tune": setup_settings_steering_tune,
   "settings_eps_firmware": setup_settings_eps_firmware,
   "keyboard": setup_keyboard,
-  "pair_device": setup_pair_device,
   "offroad_alert": setup_offroad_alert,
   "confirmation_dialog": setup_confirmation_dialog,
   "experimental_mode_description": setup_experimental_mode_description,
@@ -264,7 +276,7 @@ class TestUI:
 
   def setup(self):
     # Seed minimal offroad state
-    self.pm = PubMaster(["deviceState", "pandaStates", "driverStateV2", "selfdriveState"])
+    self.pm = PubMaster(["deviceState", "pandaStates", "driverStateV2", "selfdriveState", "uploaderState"])
     ds = messaging.new_message('deviceState')
     ds.deviceState.networkType = log.DeviceState.NetworkType.wifi
     for _ in range(5):
@@ -315,11 +327,7 @@ def create_screenshots():
       params.put("HasAcceptedTerms", terms_version)
       params.put("CompletedTrainingVersion", training_version)
 
-      if name == "homescreen_paired":
-        params.put("PrimeType", 0)  # NONE
-      elif name == "homescreen_prime":
-        params.put("PrimeType", 2)  # LITE
-      elif name == "homescreen_unifont":
+      if name == "homescreen_unifont":
         params.put("LanguageSetting", "zh-CHT")  # Traditional Chinese
 
       t.test_ui(name, setup)
