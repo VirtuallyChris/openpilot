@@ -20,7 +20,6 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.civic_angle import AngleModeCheck, enable_angle_mode
-from openpilot.selfdrive.car.civic_tune import apply_to_car_params as apply_civic_tune
 
 REPLAY = "REPLAY" in os.environ
 
@@ -101,7 +100,7 @@ class Car:
           cached_params = _cached_params
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, num_pandas, cached_params)
-      # civic-nidec-eps: steer by angle if turned on in the Steering Tune settings panel
+      # Civic with civic-nidec-eps firmware: steer by angle unless that's turned off in Settings > Toggles
       self.CI = enable_angle_mode(self.CI, self.params)
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
       self.CP = self.CI.CP
@@ -141,10 +140,6 @@ class Car:
             self.CI.CC.secoc_key = saved_secoc_key
         else:
           cloudlog.warning("Saved SecOC key is invalid")
-
-    # civic-nidec-eps: apply the torque tune locked in from the Steering Tune settings panel
-    if apply_civic_tune(self.CP, self.params):
-      cloudlog.info("applied locked-in Civic torque tune")
 
     # Write previous route's CarParams
     prev_cp = self.params.get("CarParamsPersistent")

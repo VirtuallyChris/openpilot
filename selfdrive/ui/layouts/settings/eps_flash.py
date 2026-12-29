@@ -60,9 +60,7 @@ def firmware_label(name: str) -> tuple[str, str]:
   if "stock" in name.lower():
     return tr("Stock firmware"), tr("Honda's original EPS firmware. Use this to go back to stock.")
   if "angle" in name:
-    return tr("Modified firmware (v6)"), tr("Same steering as v5, plus an angle mode you turn on in Steering Tune.")
-  if "cap3500" in name:
-    return tr("Modified firmware (v5)"), tr("0 mph steering, fast enough for tight turns, torque cap 3500.")
+    return tr("Modified firmware (v6)"), tr("Honda's firmware plus 0 mph steering and an angle mode for this openpilot.")
   return tr("Modified firmware"), tr("Custom EPS firmware.")
 
 

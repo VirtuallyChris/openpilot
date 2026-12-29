@@ -23,6 +23,10 @@ DESCRIPTIONS = {
     "In relaxed mode openpilot will stay further away from lead cars. On supported cars, you can cycle through these personalities with " +
     "your steering wheel distance button."
   ),
+  "CivicAngleSteering": tr_noop(
+    "Send the EPS a steering angle and let it turn the wheel there itself. Needs the v6 firmware from Settings > EPS Firmware, " +
+    "and turns itself off if the EPS doesn't have it. When off, the Civic steers like in regular openpilot."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
@@ -59,6 +63,12 @@ class TogglesLayout(Widget):
         DESCRIPTIONS["DisengageOnAccelerator"],
         "disengage_on_accelerator.png",
         False,
+      ),
+      "CivicAngleSteering": (
+        lambda: tr("Angle Steering"),
+        DESCRIPTIONS["CivicAngleSteering"],
+        "chffr_wheel.png",
+        True,
       ),
       "IsLdwEnabled": (
         lambda: tr("Enable Lane Departure Warnings"),

@@ -1,6 +1,7 @@
 # EPS firmware for this fork
 
-This fork ships two images for the 2016-18 Civic EPS (39990-TBA-A000..A030): the v6 modified firmware and
+This fork ships two images for the 2016-18 Civic EPS (39990-TBA-A000..A030): v6 (Honda's firmware plus
+0 mph steering and the angle mode) and
 the stock recovery image. Flash them from Settings > EPS Firmware, or with `python3 flash.py` over SSH.
 See CIVIC_EPS.md at the repo root.
 

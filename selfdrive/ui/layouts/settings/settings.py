@@ -6,7 +6,6 @@ from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
 from openpilot.selfdrive.ui.layouts.settings.eps_flash import EpsFlashLayout
 from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
 from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
-from openpilot.selfdrive.ui.layouts.settings.steering_tune import SteeringTuneLayout
 from openpilot.selfdrive.ui.layouts.settings.toggles import TogglesLayout
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -38,8 +37,7 @@ class PanelType(IntEnum):
   TOGGLES = 2
   SOFTWARE = 3
   DEVELOPER = 4
-  STEERING_TUNE = 5
-  EPS_FLASH = 6
+  EPS_FLASH = 5
 
 
 @dataclass
@@ -64,7 +62,6 @@ class SettingsLayout(Widget):
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
-      PanelType.STEERING_TUNE: PanelInfo(tr_noop("Steering Tune"), SteeringTuneLayout()),
       PanelType.EPS_FLASH: PanelInfo(tr_noop("EPS Firmware"), EpsFlashLayout()),
     }
 
@@ -120,10 +117,8 @@ class SettingsLayout(Widget):
 
     # Navigation buttons
     y = rect.y + 300
-    # shrink rows to fit the added Steering Tune / EPS Firmware panels
-    nav_btn_height = min(NAV_BTN_HEIGHT, (rect.height - 320) / len(self._panels))
     for panel_type, panel_info in self._panels.items():
-      button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, nav_btn_height)
+      button_rect = rl.Rectangle(rect.x + 50, y, rect.width - 150, NAV_BTN_HEIGHT)
 
       # Button styling
       is_selected = panel_type == self._current_panel
@@ -144,7 +139,7 @@ class SettingsLayout(Widget):
       # Store button rect for click detection
       panel_info.button_rect = button_rect
 
-      y += nav_btn_height
+      y += NAV_BTN_HEIGHT
 
   def _draw_current_panel(self, rect: rl.Rectangle):
     rl.draw_rectangle_rounded(

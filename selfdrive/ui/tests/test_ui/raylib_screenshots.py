@@ -85,7 +85,7 @@ def close_settings(click, pm: PubMaster):
 
 def setup_settings_network(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 463)
+  click(278, 450)
 
 
 def setup_settings_network_advanced(click, pm: PubMaster):
@@ -95,13 +95,13 @@ def setup_settings_network_advanced(click, pm: PubMaster):
 
 def setup_settings_toggles(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 571)
+  click(278, 600)
 
 
 def setup_settings_software(click, pm: PubMaster):
   put_update_params(Params())
   setup_settings(click, pm)
-  click(278, 680)
+  click(278, 720)
 
 
 def setup_settings_software_download(click, pm: PubMaster):
@@ -132,17 +132,12 @@ def setup_settings_developer(click, pm: PubMaster):
   Params().put("CarParamsPersistent", CP.to_bytes())
 
   setup_settings(click, pm)
-  click(278, 789)
-
-
-def setup_settings_steering_tune(click, pm: PubMaster):
-  setup_settings(click, pm)
-  click(278, 897)
+  click(278, 845)
 
 
 def setup_settings_eps_firmware(click, pm: PubMaster):
   setup_settings(click, pm)
-  click(278, 1006)
+  click(278, 950)
 
 
 def setup_keyboard(click, pm: PubMaster):
@@ -251,7 +246,6 @@ CASES = {
   "settings_software_release_notes": setup_settings_software_release_notes,
   "settings_software_branch_switcher": setup_settings_software_branch_switcher,
   "settings_developer": setup_settings_developer,
-  "settings_steering_tune": setup_settings_steering_tune,
   "settings_eps_firmware": setup_settings_eps_firmware,
   "keyboard": setup_keyboard,
   "offroad_alert": setup_offroad_alert,

@@ -1,8 +1,9 @@
 """
-Angle steering for the Honda Civic with civic-nidec-eps v6 firmware (Settings > Steering Tune > Angle Steering).
+Angle steering for the Honda Civic with civic-nidec-eps v6 firmware (Settings > Toggles > Angle Steering, on by default).
 
 openpilot sends a steering angle instead of a torque and the EPS turns the wheel there itself. The EPS confirms the mode on CAN,
-and without that neither the car controller nor the panda lets a steering command through.
+and without that neither the car controller nor the panda lets a steering command through. Turned off, the Civic steers by
+torque like in upstream openpilot, and the EPS answers like Honda's own firmware.
 """
 from openpilot.common.swaglog import cloudlog
 
@@ -13,7 +14,7 @@ MIN_SPEED = 5.  # m/s, the EPS is up and running by then
 
 
 def enable_angle_mode(CI, params):
-  """The interface for this drive: rebuilt to steer by angle if that's turned on, else unchanged."""
+  """The interface for this drive: rebuilt to steer by angle unless that's turned off."""
   if CI.CP.carFingerprint != CAR or not params.get_bool(PARAM):
     return CI
   from opendbc.car.car_helpers import interfaces  # slow, and the UI and the flasher import this file
