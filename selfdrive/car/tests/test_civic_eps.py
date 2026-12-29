@@ -1,20 +1,26 @@
+import math
 import sys
 
 import pytest
 
 import cereal.messaging as messaging
+from opendbc.car import structs
 from opendbc.car.honda import nidec_long
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
-from openpilot.selfdrive.car import civic_tune, eps_flashd
+from opendbc.car.vehicle_model import VehicleModel
+from openpilot.selfdrive.car import civic_angle, civic_tune, eps_flashd
 from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE
+from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
-IMAGE = "civic_steer0_v5_cap3500.rwd"
+IMAGE = "civic_steer0_v6_angle.rwd"
 
 
 class FakeParams(dict):
   def put(self, key, value):
     self[key] = value
+
+  put_bool = put_bool_nonblocking = put
 
   def remove(self, key):
     self.pop(key, None)
@@ -39,6 +45,45 @@ def test_lock_in(learned, locked):
   params = FakeParams({"LiveTorqueParameters": msg.to_bytes()})
   tune, _ = civic_tune.lock_in(params)
   assert (tune["latAccelFactor"] if tune else None) == locked
+
+
+class TestAngleMode:
+  @staticmethod
+  def interface(params):
+    return civic_angle.enable_angle_mode(CarInterface(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)), params)
+
+  def test_only_when_turned_on(self):
+    CI = self.interface(FakeParams())
+    assert CI.CP.steerControlType == "torque" and not CI.CP.safetyConfigs[-1].safetyParam & 64 and CI.CC.angle_steer is None
+    CI = self.interface(FakeParams({civic_angle.PARAM: True}))
+    assert CI.CP.steerControlType == "angle" and CI.CP.safetyConfigs[-1].safetyParam & 64
+    assert CI.CC.angle_steer is not None and CI.CS.angle_mode
+    # keeps what torqued learned for when it's turned off again
+    assert CI.CP.lateralTuning.which() == "torque"
+
+  @pytest.mark.parametrize("confirms, speed, stays_on", [(True, 10., True), (False, 0., True), (False, 10., False)])
+  def test_turns_itself_off_without_an_answer(self, confirms, speed, stays_on):
+    params = FakeParams({civic_angle.PARAM: True})
+    CI = self.interface(params)
+    check = civic_angle.AngleModeCheck(CI.CP, params)
+    CS = structs.CarState()
+    CS.canValid, CS.vEgo = True, speed
+    CI.CS.eps_angle_active = confirms
+    for _ in range(civic_angle.CONFIRM_FRAMES + 10):
+      check.update(CI.CS, CS)
+      CI.CS.angle_mode_requested_frames += 1
+    assert params[civic_angle.PARAM] == stays_on
+
+  def test_controlsd_steers_by_angle(self):
+    CP = self.interface(FakeParams({civic_angle.PARAM: True})).CP
+    # LatControlAngle has no torque params to update
+    assert not hasattr(LatControlAngle, "update_live_torque_params")
+    LaC = LatControlAngle(CP, None, 0.01)
+    CS, VM = structs.CarState(), VehicleModel(CP)
+    CS.vEgo = 10.
+    lp = messaging.new_message("liveParameters").liveParameters
+    _, angle, _ = LaC.update(True, CS, VM, lp, False, -0.02, False, 0.1)
+    assert VM.calc_curvature(math.radians(angle), 10., 0.) == pytest.approx(0.02, rel=1e-3)
 
 
 class TestEpsFlasher:
@@ -91,6 +136,12 @@ class TestEpsFlasher:
     assert f.flash() == f.done
     f.done()
     assert not self.params[STATE]["at_risk"]
+
+  @pytest.mark.parametrize("image, stays_on", [(IMAGE, True), ("Civic Stock (eps-tools).rwd", False)])
+  def test_angle_steering_needs_its_firmware(self, image, stays_on):
+    self.params.update({REQUEST: image, civic_angle.PARAM: True})
+    self.flasher(["exit"]).done()
+    assert self.params[civic_angle.PARAM] == stays_on
 
   def test_crash_during_a_write_waits_for_it_then_offers_retry(self, monkeypatch, tmp_path):
     # the child prints far more than a pipe holds, then leaves a marker: it must reach the end although reading crashed

@@ -2,21 +2,23 @@
 
 This fork runs a 2016-18 Honda Civic (Nidec, EPS 39990-TBA) on torque control with modified EPS
 firmware. The reverse engineering lives in the private `civic-nidec-eps` repo. The two firmware images this fork
-flashes (v5 and the stock recovery image) are in `eps_tools/rwd/`.
+flashes (v6 and the stock recovery image) are in `eps_tools/rwd/`.
 
 What's different from upstream:
 - `launch_env.sh` forces `FINGERPRINT=HONDA_CIVIC`, and the Civic always uses the modified-EPS tune.
 - opendbc (`VirtuallyChris/opendbc`): panda safety limits for the modified EPS (safety param 32:
   max 3840, 2560 above 20 m/s, rate 140/frame, driver-torque limited), torque control with a command map
-  shaped to v5's response, and starting torque params for the v5 firmware (`torque_data/override.toml`).
+  shaped to v5's response, and starting torque params for the v5 and v6 firmware (`torque_data/override.toml`).
   The panda firmware is built from this safety code and reflashed automatically on first start.
 - Tight turns: a separate steering controller below about 25 mph, and the blinker asks the model for a turn
   below 20 mph (see below).
+- Angle Steering, off by default: the EPS steers to an angle by itself, with Tesla-style panda limits (safety param
+  64, see below).
 - Steering stability (`latcontrol_torque.py`): latAccelFactor never below 7.5, and a lower proportional gain
   below 15 m/s (see below).
 - Settings > Steering Tune: shows what openpilot learned and locks it in (see below).
-- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v5 and stock images in `eps_tools/rwd/`.
-- Settings > EPS Firmware: flash v5 or stock from the device screen.
+- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v6 and stock images in `eps_tools/rwd/`.
+- Settings > EPS Firmware: flash v6 or stock from the device screen.
 - Gas and brake: mvl-boston's Nidec longitudinal (see below).
 
 ## Install
@@ -46,7 +48,7 @@ Then engage and confirm openpilot releases the wheel when you hold it.
 ## Flash the EPS
 
 Both firmware images ship in `eps_tools/rwd/`, so they're on the device after install:
-- `civic_steer0_v5_cap3500.rwd`: the modified firmware (v5).
+- `civic_steer0_v6_angle.rwd`: the modified firmware (v6). With Angle Steering off it steers exactly like v5.
 - `Civic Stock (eps-tools).rwd`: Honda's stock firmware, to go back. Don't use the original
   `Civic Stock.rwd`: its header addresses the wrong CAN ID (0x18DA03F1), so eps-tools can't reach the EPS with it.
 
@@ -70,9 +72,36 @@ driving. The log of the last run is in `/data/eps_flash.log`.
 
 Over SSH instead: `cd /data/openpilot/eps_tools && python3 flash.py` (stops openpilot, type FLASH to confirm).
 
-The steering code assumes v5. If you have an older modified firmware (v2 to v4), flash v5 before driving with this
+The steering code assumes v5 or v6. If you have an older modified firmware (v2 to v4), flash v6 before driving with this
 version: all of them report the same ID, so openpilot can't tell which one is on the EPS. On older or stock firmware
 steering is weak in turns.
+
+## Angle Steering (v6 only, off by default)
+
+Normally openpilot sends a torque and corrects it as the wheel moves. With Angle Steering on, it sends the angle it wants
+and the EPS turns the wheel there itself, 500 times a second. The peak force is the same as before, so it can't turn
+harder, only more precisely. **It has only run in a simulator and an emulator, never in a car.**
+
+1. Update openpilot, then flash v6 (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
+2. Leave Angle Steering off for the first drives. The steering should feel exactly like v5, and the logs show how strong
+   the motor really is and how much friction the steering has. The angle numbers only assume those.
+3. Parked, turn on Settings > Steering Tune > Angle Steering. It takes effect on the next drive.
+4. Empty lot, walking speed, hands near the wheel. Engage, let it make gentle turns, then hold the wheel: openpilot must
+   let go. Then build up to 10 mph corners, then a quiet road.
+5. A wobble, a tug the wrong way, or not letting go: take over, turn the setting off and keep the log.
+
+How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
+- The panda only allows an angle after the EPS confirms the mode on CAN (0x18F), so an angle can't be taken for a torque.
+- Angle and angle change are limited by speed with the same vehicle-model checks as Tesla's (lateral acceleration and
+  jerk), with a hard limit of 384 degrees and 4 degrees per message. openpilot itself stays at 3 degrees per message.
+- Steering has to start from where the wheel is, and the command is zero whenever openpilot isn't steering.
+- Holding the wheel firmly makes openpilot let go of it, and the panda enforces that too. It takes over again after the
+  wheel has been free for 0.3 s. Tesla's own EPS does this part; here Honda's watchdog would otherwise shut off steering.
+- If the EPS doesn't confirm the mode, openpilot shows a steering fault and turns the setting off for the next drive.
+  Flashing firmware without angle mode turns it off as well.
+
+While it's on, nothing is learned for Steering Tune, and what was learned stays. The simulator's weak spots: a car with a
+weaker motor than assumed cuts or runs wide in tight corners, and the wheel moves around more in 20 to 25 mph curves.
 
 ## Steering Tune (lock in the learned params)
 

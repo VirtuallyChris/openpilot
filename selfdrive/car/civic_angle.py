@@ -1,0 +1,41 @@
+"""
+Angle steering for the Honda Civic with civic-nidec-eps v6 firmware (Settings > Steering Tune > Angle Steering).
+
+openpilot sends a steering angle instead of a torque and the EPS turns the wheel there itself. The EPS confirms the mode on CAN,
+and without that neither the car controller nor the panda lets a steering command through.
+"""
+from openpilot.common.swaglog import cloudlog
+
+CAR = "HONDA_CIVIC"
+PARAM = "CivicAngleSteering"
+CONFIRM_FRAMES = 1000  # 10 s of asking, the EPS answers within 20 ms
+MIN_SPEED = 5.  # m/s, the EPS is up and running by then
+
+
+def enable_angle_mode(CI, params):
+  """The interface for this drive: rebuilt to steer by angle if that's turned on, else unchanged."""
+  if CI.CP.carFingerprint != CAR or not params.get_bool(PARAM):
+    return CI
+  from opendbc.car.car_helpers import interfaces  # slow, and the UI and the flasher import this file
+  CarInterface = interfaces[CAR]
+  CarInterface.enable_nidec_angle(CI.CP)
+  cloudlog.warning("Civic angle steering enabled")
+  return CarInterface(CI.CP)
+
+
+class AngleModeCheck:
+  """Turns the setting off for the next drive if this EPS firmware has no angle mode."""
+  def __init__(self, CP, params):
+    self.params = params
+    self.waiting = CP.carFingerprint == CAR and not CP.passive and \
+                   CP.steerControlType == "angle"
+
+  def update(self, car_state, CS):
+    if not self.waiting:
+      return
+    if car_state.eps_angle_active:
+      self.waiting = False
+    elif car_state.angle_mode_requested_frames > CONFIRM_FRAMES and CS.canValid and CS.vEgo > MIN_SPEED:
+      self.waiting = False
+      self.params.put_bool_nonblocking(PARAM, False)
+      cloudlog.error("the EPS never confirmed angle mode, back to torque steering on the next drive")

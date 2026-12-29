@@ -20,6 +20,7 @@ from typing import Any
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.car.civic_angle import PARAM as ANGLE_PARAM
 
 EPS_TOOLS = os.path.join(BASEDIR, "eps_tools")
 LOG_PATH = "/data/eps_flash.log" if os.path.isdir("/data") else "/tmp/eps_flash.log"
@@ -61,6 +62,10 @@ def list_images() -> tuple[str | None, list[dict]]:
       "compatible": t.is_compatible(car_fw, last_id, t.rwd_supported_versions(path)),
     })
   return car_fw if t.is_part_number(car_fw) else last_id, images
+
+
+def has_angle_mode(name: str) -> bool:
+  return "angle" in name.lower()
 
 
 def image_path(name: str) -> str | None:
@@ -316,6 +321,8 @@ class EpsFlasher:
     detail = "Turn the ignition OFF, wait 10 seconds, then tap Finish. Check for an EPS light on the next start."
     if self.warnings:
       detail += "\nWarning: " + ". ".join(self.warnings) + ". If the EPS light stays on or there's no assist, flash it again."
+    if not has_angle_mode(self.name):
+      self.params.put_bool(ANGLE_PARAM, False)
     self.set_state("done", detail, progress=1.0, at_risk=False)
     self.wait_command({"exit"})
     return self.leave

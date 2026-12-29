@@ -24,7 +24,7 @@ def steer(angle, rate=0.0, desired=0.0, feedforward=0.0, frames=100):
 def test_tables_match_the_shipped_image():
   eps_flashd.eps_tools()  # puts eps_tools on sys.path
   from rwd_format.x5a import x5a
-  with open(eps_flashd.image_path("civic_steer0_v5_cap3500.rwd"), "rb") as f:
+  with open(eps_flashd.image_path("civic_steer0_v6_angle.rwd"), "rb") as f:
     image = x5a(f.read())
   start = image.firmware_blocks[0]["start"]
   fw = bytes(sys.modules["check_rwd"].DECRYPT_LOOKUP[b] for b in image.firmware_encrypted[0])
