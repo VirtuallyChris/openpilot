@@ -16,6 +16,7 @@ from openpilot.system.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.selfdrive.car.eps_flashd import write_in_progress
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.system.version import get_build_metadata
@@ -124,6 +125,7 @@ def manager_thread() -> None:
   write_onroad_params(False, params)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
 
+  flasher = managed_processes["eps_flashd"]
   started_prev = False
   ignition_prev = False
 
@@ -172,6 +174,11 @@ def manager_thread() -> None:
     shutdown = False
     for param in ("DoUninstall", "DoShutdown", "DoReboot"):
       if params.get_bool(param):
+        # an interrupted write leaves the EPS without firmware
+        if flasher.proc is not None and flasher.proc.is_alive() and write_in_progress(params):
+          params.remove(param)
+          cloudlog.error(f"{param} ignored, the EPS firmware is being written")
+          continue
         shutdown = True
         params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}")
         cloudlog.warning(f"Shutting down manager - {param} set")

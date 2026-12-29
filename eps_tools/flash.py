@@ -56,6 +56,8 @@ UNLOCK_ID_MARKER = "Unlocking as software ID "
 WARNING_MARKER = "WARNING: "
 # The software ID the EPS reported at the last successful dry run (openpilot param, also written by eps_flashd).
 LAST_APP_ID_PATH = "/data/params/d/EpsFlashAppId"
+# the home screen's warning about a write that didn't finish (selfdrive/car/eps_flashd.py)
+UNFINISHED_ALERT_PATH = "/data/params/d/Offroad_EpsFlashUnfinished"
 # Normal-use seed-retry window (mirrors eps-update.py's DEFAULT_SEED_TIMEOUT_S) and
 # how much longer each interactive "keep waiting?" extension waits.
 DEFAULT_SEED_TIMEOUT_S = 120.0
@@ -452,8 +454,12 @@ def run_dry_run(rel, bus, env, name, seed_timeout=None):
 
 def run_real_flash(rel, bus, env, name, seed_timeout=None):
     print(f"\n=== FLASHING: {name} (bus {bus}) ===\n")
-    return subprocess.run(run_eps_update(rel, bus, danger=True, seed_timeout=seed_timeout, last_id=last_app_id()),
-                          env=env, cwd=HERE).returncode
+    rc = subprocess.run(run_eps_update(rel, bus, danger=True, seed_timeout=seed_timeout, last_id=last_app_id()),
+                        env=env, cwd=HERE).returncode
+    if rc == 0:
+        with contextlib.suppress(OSError):
+            os.remove(UNFINISHED_ALERT_PATH)
+    return rc
 
 
 def flash_failure_menu(rel, bus, env, name, rc, seed_timeout=None):

@@ -6,8 +6,9 @@ manager stops pandad and runs this daemon instead, so it owns the panda while th
 eps_tools/flash.py: wait for ignition ON, find the EPS bus, run eps-update.py's dry run, flash on the UI's
 confirmation, and write every line of output to LOG_PATH for the screen. Commands come back through
 EpsFlashCommand. Only this daemon clears EpsFlashRequest, and never while eps-update.py runs, so the manager can't
-hand the panda back to pandad mid-flash. If the daemon dies, the manager restarts it: EpsFlashState's at_risk says a
-write had started, and it resumes at the failed-flash step.
+hand the panda back to pandad mid-flash. If the daemon dies, eps-update.py carries on without it and the manager
+restarts it: EpsFlashState's at_risk says a write had started, and it resumes at the failed-flash step. An offroad
+alert says so too until a write succeeds, also after a reboot.
 """
 import contextlib
 import importlib.util
@@ -28,12 +29,19 @@ REQUEST, COMMAND, STATE = "EpsFlashRequest", "EpsFlashCommand", "EpsFlashState"
 # The software ID from the last successful dry run. An interrupted write can leave the EPS without one, and the retry
 # (after a reboot too, or with the other image) needs it to pick the unlock secret.
 APP_ID = "EpsFlashAppId"
+UNFINISHED_ALERT = "Offroad_EpsFlashUnfinished"
+# eps-update.py writes its output here and not into a pipe, which would break and stop it mid-write if the daemon died.
+# In memory, so a full disk can't stop it either.
+OUTPUT_PATH = "/dev/shm/eps_update.out" if os.path.isdir("/dev/shm") else "/tmp/eps_update.out"
 
 # eps-update.py keeps re-requesting the security-access seed while the EPS delay timer runs (common right after a
 # dry run or power-up). flash.py asks to extend 120 s at a time; here the screen shows each attempt instead.
 SEED_TIMEOUT_S = 600
 PANDAD_EXIT_TIMEOUT_S = 30
-LOW_VOLTAGE = 12.0
+UNFINISHED_WRITE_TIMEOUT_S = SEED_TIMEOUT_S + 300  # an eps-update.py that outlived its daemon
+IDLE_TIMEOUT_S = 1800  # flash mode keeps the device on and pandad off, so don't stay in it forever
+LOW_VOLTAGE = 12.0  # the screen shows it in amber
+MIN_VOLTAGE = 11.8
 POLL_S = 0.2
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
@@ -80,6 +88,12 @@ def panda_in_use() -> bool:
   return False
 
 
+def write_in_progress(params) -> bool:
+  """Turning the device off now would leave the EPS without firmware."""
+  state = params.get(STATE) or {}
+  return bool(params.get(REQUEST)) and bool(state.get("at_risk")) and state.get("step") in ("starting", "stopping", "flashing")
+
+
 class LogWriter:
   """File-like sink so flash.py's prints (bus probe) land in the log."""
   def __init__(self, log):
@@ -108,8 +122,8 @@ class EpsFlasher:
     self.diag_mode = False  # the bus probe and eps-update.py switch the panda to ELM327
     self.result = "exited before flashing; nothing was written to the EPS"
     self.retry_step = self.start
-    self.state = {"step": "starting", "image": self.name, "detail": "", "app_id": None, "bus": None,
-                  "ignition": None, "voltage": None, "progress": None, "at_risk": False}
+    self.state: dict[str, Any] = {"step": "starting", "image": self.name, "detail": "", "app_id": None, "bus": None,
+                                  "ignition": None, "voltage": None, "progress": None, "at_risk": False}
     # the UI clears EpsFlashState before each request, so a write in it is one a dead daemon left unfinished
     last = params.get(STATE) or {}
     if last.get("at_risk") and last.get("step") != "finished":
@@ -138,8 +152,9 @@ class EpsFlasher:
     self.params.put(STATE, dict(self.state))
 
   def wait_command(self, allowed: set[str], poll=None) -> str:
-    """Block until the UI sends one of `allowed`; runs poll() between checks."""
-    while True:
+    """Block until the UI sends one of `allowed`; runs poll() between checks. Leaves when nobody answers."""
+    deadline = time.monotonic() + IDLE_TIMEOUT_S
+    while time.monotonic() < deadline:
       cmd = self.params.get(COMMAND)
       if cmd:
         self.params.remove(COMMAND)
@@ -149,6 +164,8 @@ class EpsFlasher:
       if poll is not None:
         poll()
       time.sleep(POLL_S)
+    self.log(f"no answer for {IDLE_TIMEOUT_S // 60} minutes")
+    return "exit"
 
   def run_eps_update(self, danger: bool) -> tuple[int, str]:
     assert self.path is not None
@@ -159,26 +176,26 @@ class EpsFlasher:
     env = self.tools.subprocess_env()
     env["PYTHONUNBUFFERED"] = "1"
     self.log("$ " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
-    with subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-      assert proc.stdout is not None
-      try:
-        out = self.read_output(proc)
-      except Exception:
-        # let it finish: an unread pipe blocks it mid-write, and a retry must not share the panda with it
-        while os.read(proc.stdout.fileno(), 4096):
-          pass
-        proc.wait()
-        raise
-      rc = proc.wait()
+    with open(OUTPUT_PATH, "wb") as output:
+      proc = subprocess.Popen(cmd, cwd=EPS_TOOLS, env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+      with open(OUTPUT_PATH, "rb") as f:
+        out = self.read_output(proc, f)
+    finally:
+      rc = proc.wait()  # also after an exception: a retry must not share the panda with it
     self.log(f"(exit code {rc})")
     return rc, out
 
-  def read_output(self, proc) -> str:
+  def read_output(self, proc, f) -> str:
     lines, buf, last_pct, state_pct = [], b"", -5, -1
     while True:
-      chunk = os.read(proc.stdout.fileno(), 4096)
+      exited = proc.poll() is not None
+      chunk = f.read()
       if not chunk:
-        break
+        if exited:
+          break
+        time.sleep(POLL_S)
+        continue
       buf += chunk
       # tqdm redraws its bar with \r, so split on both
       *parts, buf = re.split(rb"[\r\n]", buf)
@@ -220,6 +237,9 @@ class EpsFlasher:
     if time.monotonic() - getattr(self, "_last_poll", 0) < 1.0:
       return
     self._last_poll = time.monotonic()
+    self.read_panda()
+
+  def read_panda(self):
     try:
       if self.panda is None:
         from panda import Panda
@@ -250,10 +270,11 @@ class EpsFlasher:
 
   def stop_pandad(self):
     self.set_state("stopping", "Waiting for openpilot to release the panda ...")
-    deadline = time.monotonic() + PANDAD_EXIT_TIMEOUT_S
+    deadline = time.monotonic() + (UNFINISHED_WRITE_TIMEOUT_S if self.state["at_risk"] else PANDAD_EXIT_TIMEOUT_S)
     while panda_in_use():
       if time.monotonic() > deadline:
-        self.set_state("error", "The panda is still in use. Tap Retry, or reboot the device if that doesn't help.")
+        self.set_state("error", "The panda is still in use. " + ("The last write may still be running: wait, then tap Retry."
+                                if self.state["at_risk"] else "Tap Retry, or reboot the device if that doesn't help."))
         return self.error
       time.sleep(0.5)
     self.log("panda released")
@@ -261,17 +282,29 @@ class EpsFlasher:
       return self.flash_failed
     return self.ignition
 
-  def ignition(self):
+  def ignition(self, message=None):
     self.retry_step = self.ignition
-    self.set_state("ignition", "Turn the ignition ON with the engine OFF (A/C off, charger on if you have one), " +
+    self.set_state("ignition", message or "Turn the ignition ON with the engine OFF (A/C off, charger on if you have one), " +
                                "then tap Continue.", progress=None)
-    cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
+    while True:
+      cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
+      if cmd == "exit" or not self.battery_low():
+        break
+      self.set_state(detail=self.battery_message())
     self.close_panda()
     if cmd == "exit":
       return self.leave
     if self.state["voltage"] is not None:
       self.log(f"ignition {'ON' if self.state['ignition'] else 'not detected'}, battery {self.state['voltage']} V")
     return self.probe
+
+  def battery_low(self) -> bool:
+    # an EPS without firmware can't wait for a better battery
+    return not self.state["at_risk"] and self.state["voltage"] is not None and self.state["voltage"] < MIN_VOLTAGE
+
+  def battery_message(self) -> str:
+    return f"The battery is at {self.state['voltage']} V, too low to flash safely (at least {MIN_VOLTAGE} V). Charge it, " + \
+           "or drive for a while and start again. Then tap Continue."
 
   def probe(self):
     self.set_state("probing", "Looking for the EPS on CAN buses 0 and 1 ...")
@@ -308,9 +341,23 @@ class EpsFlasher:
   def ready(self):
     self.set_state("ready", f"Dry run passed, the EPS unlocks as {self.app_id}. Nothing has been written yet. " +
                             "Tap Flash to write the firmware.")
-    return self.flash if self.wait_command({"flash", "exit"}) == "flash" else self.leave
+    if self.wait_command({"flash", "exit"}) != "flash":
+      return self.leave
+    # the ignition may have been on for a long time by now
+    self.read_panda()
+    self.close_panda()
+    if self.battery_low():
+      message = self.battery_message()
+      self.log(message)
+      return lambda: self.ignition(message)
+    return self.flash
+
+  def set_unfinished_alert(self, show: bool):
+    from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+    set_offroad_alert(UNFINISHED_ALERT, show)
 
   def flash(self):
+    self.set_unfinished_alert(True)  # before anything is erased, and it outlives a power cut
     self.set_state("flashing", "Writing the firmware. Don't turn the car off or touch the device.", progress=0.0,
                    at_risk=True)
     rc, _ = self.run_eps_update(danger=True)
@@ -323,6 +370,7 @@ class EpsFlasher:
       detail += "\nWarning: " + ". ".join(self.warnings) + ". If the EPS light stays on or there's no assist, flash it again."
     if not has_angle_mode(self.name):
       self.params.put_bool(ANGLE_PARAM, False)
+    self.set_unfinished_alert(False)
     self.set_state("done", detail, progress=1.0, at_risk=False)
     self.wait_command({"exit"})
     return self.leave

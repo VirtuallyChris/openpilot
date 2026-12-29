@@ -26,7 +26,11 @@
     "severity": 0
   },
   "Offroad_UnregisteredHardware": {
-    "text": "This device's own key is missing, so it can't upload drives to your server. Everything else works as usual.",
+    "text": "This device's own key is missing, so openpilot won't start, and drives can't be uploaded.",
+    "severity": 1
+  },
+  "Offroad_EpsFlashUnfinished": {
+    "text": "The last EPS firmware write didn't finish, so the car may have no power steering. Go to Settings > EPS Firmware and flash it again. If that keeps failing, flash the stock firmware.",
     "severity": 1
   },
   "Offroad_CarUnrecognized": {

@@ -55,14 +55,17 @@ Both firmware images ship in `eps_tools/rwd/`, so they're on the device after in
 On the device: **Settings > EPS Firmware**. Pick Modified or Stock, tap Start Flash with the car off, and follow
 the screen. It shows every step and the flasher's full output:
 1. openpilot hands the panda to the flasher (`selfdrive/car/eps_flashd.py`; pandad stops until you finish).
-2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda.
+2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V it won't flash.
 3. Finds the EPS on bus 0/1, then a dry run: reads the EPS version and unlocks it, erases nothing. The EPS
    must report 39990-TBA-A000/A010/A020/A030, or the dry run fails. That ID picks the unlock key, so it's saved
    for a retry (`EpsFlashAppId` param).
-4. Tap Flash and confirm. A progress bar runs while the firmware is written.
-5. Ignition OFF, wait 10 seconds, tap Finish. The panda goes back to silent mode and openpilot takes it back.
+4. Tap Flash and confirm. A progress bar runs while the firmware is written. Don't turn the car off, and don't unplug or
+   hold the power button of the device. Reboot, Power Off and Install Update don't work until it's done.
+5. Ignition OFF, wait 10 seconds, tap Finish. The panda goes back to silent mode and openpilot takes it back. If nobody
+   answers a question on the screen for 30 minutes, it finishes by itself.
 
-If the flash fails, keep the ignition ON and tap Retry, or flash Stock. An EPS that was interrupted mid-write may
+If the flash fails, keep the ignition ON and tap Retry, or flash Stock. The home screen shows a red alert until a write
+has succeeded, also after a reboot. An EPS that was interrupted mid-write may
 report a blank ID or none; the retry then unlocks it with the saved one. If the EPS rejects the key, don't keep
 retrying: wrong keys count toward its security lockout.
 
@@ -86,8 +89,9 @@ harder, only more precisely. **It has only run in a simulator and an emulator, n
 2. Leave Angle Steering off for the first drives. The steering should feel exactly like v5, and the logs show how strong
    the motor really is and how much friction the steering has. The angle numbers only assume those.
 3. Parked, turn on Settings > Steering Tune > Angle Steering. It takes effect on the next drive.
-4. Empty lot, walking speed, hands near the wheel. Engage, let it make gentle turns, then hold the wheel: openpilot must
+4. Dry empty lot, walking speed, hands near the wheel. Engage, let it make gentle turns, then hold the wheel: openpilot must
    let go. Then build up to 10 mph corners, then a quiet road.
+   Not on ice, snow or loose gravel: with little self-centering the wheel overshoots, by about 30 degrees in the sim.
 5. A wobble, a tug the wrong way, or not letting go: take over, turn the setting off and keep the log.
 
 How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
@@ -113,6 +117,12 @@ openpilot learns the steering response live, but only within +/-30% of its start
 
 Reset to Firmware Estimate goes back to the built-in starting values. Over SSH:
 `python3 -m openpilot.selfdrive.car.civic_tune [status|lock|reset]`.
+
+## Lost steering messages
+
+The panda blocks a steering command that changes too fast, and then expects the next one to start over from zero. So a
+single message lost on its way to the panda used to leave every later one blocked, without an alert. openpilot now sees
+the blocked messages, starts over within a few hundredths of a second, and shows a steering fault if they keep coming back.
 
 ## Tight turns
 

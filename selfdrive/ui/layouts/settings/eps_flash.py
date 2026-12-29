@@ -3,7 +3,7 @@ import time
 
 import pyray as rl
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.eps_flashd import COMMAND, LOG_PATH, REQUEST, STATE, LOW_VOLTAGE, list_images
+from openpilot.selfdrive.car.eps_flashd import COMMAND, LOG_PATH, REQUEST, STATE, LOW_VOLTAGE, list_images, write_in_progress
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -45,6 +45,14 @@ TITLES = {
   "flash_failed": "Flash failed", "error": "Stopped",
 }
 BUSY = {"starting", "stopping", "probing", "dry_run", "flashing"}
+
+
+def blocked_by_flash() -> bool:
+  """For everything that turns the device off: not while the EPS firmware is being written."""
+  if not write_in_progress(ui_state.params):
+    return False
+  gui_app.set_modal_overlay(alert_dialog(tr("The EPS firmware is being written. Wait until Settings > EPS Firmware says it's done.")))
+  return True
 
 
 def firmware_label(name: str) -> tuple[str, str]:

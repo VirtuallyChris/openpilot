@@ -1,5 +1,7 @@
 import math
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -10,7 +12,7 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.car import civic_angle, civic_tune, eps_flashd
-from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE
+from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
 IMAGE = "civic_steer0_v6_angle.rwd"
@@ -90,7 +92,9 @@ class TestEpsFlasher:
   @pytest.fixture(autouse=True)
   def setup(self, monkeypatch, tmp_path):
     monkeypatch.setattr(eps_flashd, "LOG_PATH", str(tmp_path / "eps_flash.log"))
+    monkeypatch.setattr(eps_flashd, "OUTPUT_PATH", str(tmp_path / "eps_update.out"))
     monkeypatch.setattr(eps_flashd, "PANDAD_EXIT_TIMEOUT_S", 0)
+    monkeypatch.setattr(eps_flashd, "UNFINISHED_WRITE_TIMEOUT_S", 0)
     monkeypatch.setattr(eps_flashd, "panda_in_use", lambda: False)
     monkeypatch.setattr(eps_flashd.time, "sleep", lambda s: None)
     self.params = FakeParams({REQUEST: IMAGE})
@@ -100,7 +104,8 @@ class TestEpsFlasher:
     f = eps_flashd.EpsFlasher(self.params)
     answers = iter(commands)
     f.wait_command = lambda allowed, poll=None: next(c for c in answers if c in allowed)
-    f.reset_panda = lambda: None
+    f.reset_panda = f.read_panda = lambda: None
+    f.set_unfinished_alert = lambda show: self.params.put(UNFINISHED_ALERT, show)
     f.steps = []
     set_state = f.set_state
 
@@ -144,14 +149,14 @@ class TestEpsFlasher:
     assert self.params[civic_angle.PARAM] == stays_on
 
   def test_crash_during_a_write_waits_for_it_then_offers_retry(self, monkeypatch, tmp_path):
-    # the child prints far more than a pipe holds, then leaves a marker: it must reach the end although reading crashed
+    # the child prints a lot, then leaves a marker: it must reach the end although reading crashed
     marker = tmp_path / "finished"
     code = f"print('x' * 1000000)\nopen({str(marker)!r}, 'w').close()"
     monkeypatch.setattr(eps_flashd.eps_tools(), "run_eps_update", lambda *a, **kw: [sys.executable, "-c", code])
     f = self.flasher(["exit"])
     f.bus = 1
 
-    def crash(proc):
+    def crash(proc, out):
       raise RuntimeError
     f.read_output = crash
     f.ignition = f.flash
@@ -159,6 +164,85 @@ class TestEpsFlasher:
     assert marker.exists()
     assert f.steps == ["stopping", "flashing", "flash_failed"]
     assert self.params[STATE]["at_risk"] and self.params[STATE]["step"] == "finished"
+    assert self.params[UNFINISHED_ALERT]
+
+  def test_write_goes_on_without_the_daemon(self, tmp_path):
+    marker, ready = tmp_path / "finished", tmp_path / "started"
+    child = f"import time\nopen({str(ready)!r}, 'w').close()\nfor _ in range(20):\n  print('x' * 10000, flush=True); time.sleep(0.05)\n" + \
+            f"open({str(marker)!r}, 'w').close()"
+    code = "import sys\nfrom openpilot.selfdrive.car import eps_flashd as e\nfrom openpilot.selfdrive.car.tests.test_civic_eps import FakeParams\n" + \
+           f"e.LOG_PATH, e.OUTPUT_PATH = {str(tmp_path / 'log')!r}, {str(tmp_path / 'out')!r}\n" + \
+           f"f = e.EpsFlasher(FakeParams({{e.REQUEST: {IMAGE!r}}}))\nf.path = e.image_path({IMAGE!r})\n" + \
+           f"f.tools.run_eps_update = lambda *a, **kw: [sys.executable, '-c', {child!r}]\nf.run_eps_update(danger=True)"
+    daemon = subprocess.Popen([sys.executable, "-c", code])
+    deadline = time.monotonic() + 30
+    while not ready.exists() and time.monotonic() < deadline:
+      assert daemon.poll() is None
+    daemon.kill()
+    daemon.wait()
+    assert ready.exists() and not marker.exists()
+    while not marker.exists():
+      assert time.monotonic() < deadline
+
+  def test_output_arrives_while_the_updater_runs(self, monkeypatch):
+    bar = "import time\nfor i in range(0, 101, 20):\n  print(f'{i}%|##| {i}k/100k', end='\\r', flush=True); time.sleep(0.02)\nprint('last line')"
+    monkeypatch.setattr(eps_flashd.eps_tools(), "run_eps_update", lambda *a, **kw: [sys.executable, "-c", bar])
+    f = self.flasher()
+    f.path = eps_flashd.image_path(IMAGE)
+    progress, put = [], f.set_state
+    f.set_state = lambda *a, **kw: (progress.append(kw.get("progress")), put(*a, **kw))
+    rc, out = f.run_eps_update(danger=True)
+    assert rc == 0 and out.endswith("last line")
+    assert progress == [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+
+  def test_flash_mode_ends_when_nobody_answers(self, monkeypatch):
+    monkeypatch.setattr(eps_flashd, "IDLE_TIMEOUT_S", 0.05)
+    f = eps_flashd.EpsFlasher(self.params)
+    f.reset_panda = f.poll_panda = lambda: None
+    f.run()
+    assert REQUEST not in self.params and self.params[STATE]["step"] == "finished"
+
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.4, False, True), (11.5, False, False), (None, False, True), (11.5, True, True)])
+  def test_low_battery(self, volts, at_risk, goes_on):
+    f = self.flasher(["continue", "exit"])
+    f.state.update(voltage=volts, at_risk=at_risk)
+    assert f.ignition() == (f.probe if goes_on else f.leave)
+    assert ("too low" in self.params[STATE]["detail"]) == (not goes_on)
+
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (11.5, False, False), (None, False, True), (11.5, True, True)])
+  def test_battery_drained_before_the_write(self, volts, at_risk, goes_on):
+    f = self.flasher(["flash", "exit"])
+    f.state.update(voltage=12.4, at_risk=at_risk)
+    f.read_panda = lambda: f.state.update(voltage=volts)
+    step = f.ready()
+    assert (step == f.flash) == goes_on
+    if not goes_on:
+      assert step() == f.leave
+      assert f.steps == ["ready", "ignition"] and "too low" in self.params[STATE]["detail"]
+
+  def test_standalone_flasher_clears_the_warning(self, monkeypatch, tmp_path):
+    t, alert = eps_flashd.eps_tools(), tmp_path / "alert"
+    monkeypatch.setattr(t, "UNFINISHED_ALERT_PATH", str(alert))
+    for rc in (1, 0):
+      alert.write_text("x")
+      monkeypatch.setattr(t, "run_eps_update", lambda *a, rc=rc, **kw: [sys.executable, "-c", f"raise SystemExit({rc})"])
+      assert t.run_real_flash("x.rwd", 1, None, "x") == rc
+      assert alert.exists() == (rc != 0)
+
+  def test_device_stays_on_during_a_write(self):
+    f = self.flasher(["exit"])
+    f.path, f.bus = eps_flashd.image_path(IMAGE), 1
+    during = []
+
+    def write(danger):
+      during.append((write_in_progress(self.params), self.params[UNFINISHED_ALERT]))
+      return 0, ""
+    f.run_eps_update = write
+    assert not write_in_progress(self.params)
+    f.flash()
+    f.done()
+    assert during == [(True, True)]
+    assert not write_in_progress(self.params) and not self.params[UNFINISHED_ALERT]
 
   def test_software_id_is_kept_for_a_retry(self, monkeypatch):
     t = eps_flashd.eps_tools()

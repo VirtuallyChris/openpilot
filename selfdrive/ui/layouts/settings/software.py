@@ -2,6 +2,7 @@ import os
 import time
 import datetime
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.selfdrive.ui.layouts.settings.eps_flash import blocked_by_flash
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
@@ -165,6 +166,9 @@ class SoftwareLayout(Widget):
       os.system("pkill -SIGHUP -f system.updated.updated")
 
   def _on_uninstall(self):
+    if blocked_by_flash():
+      return
+
     def handle_uninstall_confirmation(result):
       if result == DialogResult.CONFIRM:
         ui_state.params.put_bool("DoUninstall", True)
@@ -173,6 +177,8 @@ class SoftwareLayout(Widget):
     gui_app.set_modal_overlay(dialog, callback=handle_uninstall_confirmation)
 
   def _on_install_update(self):
+    if blocked_by_flash():
+      return
     # Trigger reboot to install update
     self._install_btn.action_item.set_enabled(False)
     ui_state.params.put_bool("DoReboot", True)

@@ -8,6 +8,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.driver_camera_dialog import DriverCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.onboarding import TrainingGuide
+from openpilot.selfdrive.ui.layouts.settings.eps_flash import blocked_by_flash
 from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import multilang, tr, tr_noop
@@ -161,6 +162,8 @@ class DeviceLayout(Widget):
     self._reset_calib_btn.set_description(desc)
 
   def _reboot_prompt(self):
+    if blocked_by_flash():
+      return
     if ui_state.engaged:
       gui_app.set_modal_overlay(alert_dialog(tr("Disengage to Reboot")))
       return
@@ -173,6 +176,8 @@ class DeviceLayout(Widget):
       self._params.put_bool_nonblocking("DoReboot", True)
 
   def _power_off_prompt(self):
+    if blocked_by_flash():
+      return
     if ui_state.engaged:
       gui_app.set_modal_overlay(alert_dialog(tr("Disengage to Power Off")))
       return
