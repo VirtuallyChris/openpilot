@@ -85,13 +85,14 @@ Normally openpilot sends a torque and corrects it as the wheel moves. With Angle
 and the EPS turns the wheel there itself, 500 times a second. The peak force is the same as before, so it can't turn
 harder, only more precisely. **It has only run in a simulator and an emulator, never in a car.**
 
-1. Update openpilot, then flash v6 (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
+1. Update openpilot, then flash v6 (Settings > EPS Firmware). If you flashed the first v6 from 2026-12-29, flash this one
+   over it: the first one overshoots after fast moves. After the ignition cycle there must be no EPS warning light.
 2. Leave Angle Steering off for the first drives. The steering should feel exactly like v5, and the logs show how strong
-   the motor really is and how much friction the steering has. The angle numbers only assume those.
+   the motor really is and how much friction the steering has. The angle numbers come from other Civics' logs.
 3. Parked, turn on Settings > Steering Tune > Angle Steering. It takes effect on the next drive.
 4. Dry empty lot, walking speed, hands near the wheel. Engage, let it make gentle turns, then hold the wheel: openpilot must
    let go. Then build up to 10 mph corners, then a quiet road.
-   Not on ice, snow or loose gravel: with little self-centering the wheel overshoots, by about 30 degrees in the sim.
+   Not on ice, snow or loose gravel: with little self-centering the wheel can overshoot, by about 20 degrees in the sim.
 5. A wobble, a tug the wrong way, or not letting go: take over, turn the setting off and keep the log.
 
 How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
@@ -105,7 +106,8 @@ How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
   Flashing firmware without angle mode turns it off as well.
 
 While it's on, nothing is learned for Steering Tune, and what was learned stays. The simulator's weak spots: a car with a
-weaker motor than assumed cuts or runs wide in tight corners, and the wheel moves around more in 20 to 25 mph curves.
+weaker motor than assumed cuts or runs wide in tight corners, by meters in a very tight one at 10 mph, and some cars' wheels shake
+a little in big turns below 20 mph.
 
 ## Steering Tune (lock in the learned params)
 
