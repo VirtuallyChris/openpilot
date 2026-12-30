@@ -285,7 +285,7 @@ class EpsFlashLayout(Widget):
     y = rect.y + MARGIN
     self._text(rl.Rectangle(x, y, w, 70), tr("EPS Firmware"), TITLE_SIZE, weight=FontWeight.BOLD)
     y += 90
-    eps = self._car_fw or tr("unknown, drive once so openpilot can read it")
+    eps = self._car_fw or tr("unknown until the car has been on with openpilot running")
     self._text(rl.Rectangle(x, y, w, 50), tr("EPS on this car: {}").format(eps), TEXT_SIZE, GRAY)
     y += 80
 

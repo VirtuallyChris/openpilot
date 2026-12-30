@@ -58,6 +58,7 @@ WARNING_MARKER = "WARNING: "
 LAST_APP_ID_PATH = "/data/params/d/EpsFlashAppId"
 # the home screen's warning about a write that didn't finish (selfdrive/car/eps_flashd.py)
 UNFINISHED_ALERT_PATH = "/data/params/d/Offroad_EpsFlashUnfinished"
+NO_ANGLE_MODE_ALERT_PATH = "/data/params/d/Offroad_EpsNoAngleMode"
 # Normal-use seed-retry window (mirrors eps-update.py's DEFAULT_SEED_TIMEOUT_S) and
 # how much longer each interactive "keep waiting?" extension waits.
 DEFAULT_SEED_TIMEOUT_S = 120.0
@@ -457,8 +458,9 @@ def run_real_flash(rel, bus, env, name, seed_timeout=None):
     rc = subprocess.run(run_eps_update(rel, bus, danger=True, seed_timeout=seed_timeout, last_id=last_app_id()),
                         env=env, cwd=HERE).returncode
     if rc == 0:
-        with contextlib.suppress(OSError):
-            os.remove(UNFINISHED_ALERT_PATH)
+        for alert in (UNFINISHED_ALERT_PATH, NO_ANGLE_MODE_ALERT_PATH):
+            with contextlib.suppress(OSError):
+                os.remove(alert)
     return rc
 
 

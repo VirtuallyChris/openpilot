@@ -20,7 +20,8 @@ What's different from upstream:
 - Lost steering messages no longer leave the panda blocking every later one (see below).
 - `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v6 and stock images in `eps_tools/rwd/`.
 - Settings > EPS Firmware: flash v6 or stock from the device screen.
-- Gas and brake: mvl-boston's Nidec longitudinal (see below).
+- Gas and brake: mvl-boston's Nidec longitudinal (see below). While engaged with your foot on the gas, the panda lets openpilot repeat your pedal
+  position to the PCM, up to the usual gas limit.
 
 ## Install
 
@@ -45,7 +46,7 @@ python3 -c "import cereal.messaging as m; sm=m.SubMaster(['carState']); [(sm.upd
 ```
 
 On an EPS without v6, the first drive shows a steering fault, because the EPS doesn't confirm the angle mode. openpilot then turns Angle Steering off
-for the next drive, and flashing v6 turns it back on.
+for the next drive and shows an alert. Flashing v6 from the device screen turns it back on. After flashing over SSH, set it yourself in Settings > Toggles.
 
 ## Flash the EPS
 
@@ -57,7 +58,8 @@ Both firmware images ship in `eps_tools/rwd/`, so they're on the device after in
 On the device: **Settings > EPS Firmware**. Pick Modified or Stock, tap Start Flash with the car off, and follow
 the screen. It shows every step and the flasher's full output:
 1. openpilot hands the panda to the flasher (`selfdrive/car/eps_flashd.py`; pandad stops until you finish).
-2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V, or if it can't read the voltage, it won't flash.
+2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V, or if it can't read the voltage, it won't flash,
+   unless the last write didn't finish: then the EPS needs it either way.
 3. Finds the EPS on bus 0/1, then a dry run: reads the EPS version and unlocks it, erases nothing. The EPS
    must report 39990-TBA-A000/A010/A020/A030, or the dry run fails. That ID picks the unlock key, so it's saved
    for a retry (`EpsFlashAppId` param).
@@ -83,15 +85,15 @@ report the same ID, so openpilot can't tell which one is on the EPS, and they st
 ## Angle Steering
 
 The EPS closes the loop itself, 500 times a second. **It has only run in a simulator and an emulator, never in a car.** Next to 49 real Teslas on
-their own public drives, the simulated Civic follows the angle about as closely: 0.11 to 0.19 s behind, the Teslas 0.16 to 0.19 s.
+their own public drives, the simulated Civic follows the angle about as closely: 0.11 to 0.19 s behind, the Teslas 0.16 to 0.19 s. With stiffer steering than most Civics have it can be 0.3 s on the highway.
 
 1. Update openpilot, then flash v6 (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
 2. First check the stock side: unplug the comma and use Honda's own lane keeping, or drive with Settings > Toggles > Angle Steering off. It has to
    feel like a normal Civic.
-3. Parked, make sure Angle Steering is on. A change takes effect on the next drive.
+3. Parked, make sure Angle Steering is on. Changing it restarts openpilot, and it can't be changed while engaged.
 4. Dry empty lot, walking speed, hands near the wheel. Engage, let it make gentle turns, then hold the wheel: openpilot must
    let go. Then build up to 10 mph corners, then a quiet road.
-   Not on ice, snow or loose gravel: with little self-centering the wheel can overshoot, by about 11 degrees in the sim.
+   Not on ice, snow or loose gravel: with little self-centering the wheel can overshoot, by up to 14 degrees in the sim.
 5. A wobble, a tug the wrong way, or not letting go: take over, turn the setting off and keep the log.
 
 How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
@@ -99,7 +101,7 @@ How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
 - Angle and angle change are limited by speed with the same vehicle-model checks as Tesla's (lateral acceleration and
   jerk), with a hard limit of 384 degrees and 4 degrees per message. openpilot itself stays at 3 degrees per message.
 - Steering has to start from where the wheel is, and the command is zero whenever openpilot isn't steering.
-- The EPS gives way bit by bit as you pull: from about 1.25 Nm, down to nothing at about 2.25 Nm. After that only
+- The EPS gives way bit by bit as you pull: from about 1.25 Nm, down to nothing at about 3 Nm. After that only
   some drag is left while the wheel moves.
 - Holding the wheel firmly makes openpilot let go of it, and the panda enforces that too. It takes over again after the
   wheel has been free for 0.3 s. Tesla's own EPS does this part; here Honda's watchdog would otherwise shut off steering.
@@ -115,7 +117,8 @@ the blocked messages, starts over within a few hundredths of a second, and shows
 ## Tight turns
 
 A right-angle street turn needs about a full turn of the steering wheel within 2 to 3 seconds. The EPS turns the wheel at up to 200 deg/s, with up to twice
-the force of Honda's lane keeping. In the sim, 90 degree corners with a radius of 8 to 12 m come out within about half a meter.
+the force of Honda's lane keeping. In the sim, a typical Civic takes
+90 degree corners with a radius of 8 to 12 m within 0.2 m. One with heavy steering ends up to 0.65 m wide and cuts them by up to 1.9 m, so watch the curb.
 
 - Below 20 mph, one blinker on asks the driving model for a turn to that side for as long as it's on. Upstream only uses
   the blinker for lane changes, above 20 mph. After the blinker goes off the model may still want the turn for up to 5

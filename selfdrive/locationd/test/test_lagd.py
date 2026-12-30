@@ -63,6 +63,11 @@ class TestLagd:
     assert lag == msg.liveDelay.lateralDelayEstimate
     assert valid_blocks == msg.liveDelay.validBlocks
 
+    # the delay learned while steering by torque says nothing about steering by angle
+    other = CP.as_builder()
+    other.steerControlType = "torque" if CP.steerControlType == "angle" else "angle"
+    assert retrieve_initial_lag(params, other.as_reader()) is None
+
   def test_ncc(self):
     lag_frames = random.randint(1, 19)
 

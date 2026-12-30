@@ -21,7 +21,7 @@ from typing import Any
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.car.civic_angle import PARAM as ANGLE_PARAM
+from openpilot.selfdrive.car.civic_angle import NO_ANGLE_MODE_ALERT, PARAM as ANGLE_PARAM
 
 EPS_TOOLS = os.path.join(BASEDIR, "eps_tools")
 LOG_PATH = "/data/eps_flash.log" if os.path.isdir("/data") else "/tmp/eps_flash.log"
@@ -302,8 +302,8 @@ class EpsFlasher:
   def battery_problem(self) -> str | None:
     """Why it isn't safe to flash on this battery, or None."""
     volts = self.state["voltage"]
-    if self.state["at_risk"]:
-      return None  # an EPS without firmware can't wait for a better battery
+    if self.state["at_risk"] or self.params.get(UNFINISHED_ALERT):
+      return None  # an EPS without firmware can't wait for a better battery, also after a reboot
     if volts is None:
       return "The battery voltage can't be read from the panda yet. Wait until the screen shows it, then tap Continue."
     if volts < MIN_VOLTAGE:
@@ -377,6 +377,7 @@ class EpsFlasher:
     if self.warnings:
       detail += "\nWarning: " + ". ".join(self.warnings) + ". If the EPS light stays on or there's no assist, flash it again."
     self.params.put_bool(ANGLE_PARAM, has_angle_mode(self.name))
+    self.params.remove(NO_ANGLE_MODE_ALERT)
     self.set_unfinished_alert(False)
     self.set_state("done", detail, progress=1.0, at_risk=False)
     self.wait_command({"exit"})

@@ -22,7 +22,7 @@ class FakeParams(dict):
   def put(self, key, value):
     self[key] = value
 
-  put_bool = put_bool_nonblocking = put
+  put_bool = put_bool_nonblocking = put_nonblocking = put
 
   def remove(self, key):
     self.pop(key, None)
@@ -65,6 +65,14 @@ class TestAngleMode:
       check.update(CI.CS, CS)
       CI.CS.angle_mode_requested_frames += 1
     assert params[civic_angle.PARAM] == stays_on
+    assert (civic_angle.NO_ANGLE_MODE_ALERT in params) != stays_on
+
+  def test_alert_goes_away_once_the_eps_confirms(self):
+    params = FakeParams({civic_angle.PARAM: True, civic_angle.NO_ANGLE_MODE_ALERT: {"text": ""}})
+    CI = self.interface(params)
+    CI.CS.eps_angle_active = True
+    civic_angle.AngleModeCheck(CI.CP, params).update(CI.CS, structs.CarState())
+    assert civic_angle.NO_ANGLE_MODE_ALERT not in params
 
   def test_controlsd_steers_by_angle(self):
     CP = self.interface(FakeParams({civic_angle.PARAM: True})).CP
@@ -135,8 +143,9 @@ class TestEpsFlasher:
   @pytest.mark.parametrize("before", [True, False])
   @pytest.mark.parametrize("image, angle", [(IMAGE, True), ("Civic Stock (eps-tools).rwd", False)])
   def test_angle_steering_follows_the_firmware(self, image, angle, before):
-    self.params.update({REQUEST: image, civic_angle.PARAM: before})
+    self.params.update({REQUEST: image, civic_angle.PARAM: before, civic_angle.NO_ANGLE_MODE_ALERT: {"text": ""}})
     self.flasher(["exit"]).done()
+    assert civic_angle.NO_ANGLE_MODE_ALERT not in self.params
     assert self.params[civic_angle.PARAM] == angle
 
   def test_crash_during_a_write_waits_for_it_then_offers_retry(self, monkeypatch, tmp_path):
@@ -200,6 +209,13 @@ class TestEpsFlasher:
     assert f.ignition() == (f.probe if goes_on else f.leave)
     detail = self.params[STATE]["detail"]
     assert ("too low" in detail or "can't be read" in detail) == (not goes_on)
+
+  def test_low_battery_after_a_failed_write_and_a_reboot(self):
+    self.params[UNFINISHED_ALERT] = {"text": ""}  # EpsFlashState and its at_risk are gone
+    f = self.flasher(["continue"])
+    assert not f.state["at_risk"]
+    f.state.update(voltage=11.5)
+    assert f.ignition() == f.probe
 
   @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (11.5, False, False), (None, False, False), (11.5, True, True), (None, True, True)])
   def test_battery_drained_before_the_write(self, volts, at_risk, goes_on):
