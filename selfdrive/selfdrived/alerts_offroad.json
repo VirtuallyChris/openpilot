@@ -34,7 +34,7 @@
     "severity": 1
   },
   "Offroad_EpsNoAngleMode": {
-    "text": "The EPS doesn't have the v6 firmware, so Angle Steering turned itself off. If an older modified firmware is on it, don't engage openpilot: it would steer far too hard. Go to Settings > EPS Firmware and flash v6 or Stock first.",
+    "text": "The EPS doesn't have the Civic Angle Control firmware, so Angle Steering turned itself off. If another modified firmware is on it, don't engage openpilot: it would steer far too hard. Go to Settings > EPS Firmware and flash Civic Angle Control or Stock first.",
     "severity": 1
   },
   "Offroad_CarUnrecognized": {

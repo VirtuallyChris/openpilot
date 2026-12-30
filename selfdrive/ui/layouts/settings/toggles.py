@@ -25,7 +25,7 @@ DESCRIPTIONS = {
     "your steering wheel distance button."
   ),
   "CivicAngleSteering": tr_noop(
-    "Send the EPS a steering angle and let it turn the wheel there itself. Needs the v6 firmware from Settings > EPS Firmware, " +
+    "Send the EPS a steering angle and let it turn the wheel there itself. Needs the Civic Angle Control firmware from Settings > EPS Firmware, " +
     "and turns itself off if the EPS doesn't have it. When off, the Civic steers like in regular openpilot."
   ),
   "IsLdwEnabled": tr_noop(

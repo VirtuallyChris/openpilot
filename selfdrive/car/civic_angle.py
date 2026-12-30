@@ -1,5 +1,5 @@
 """
-Angle steering for the Honda Civic with civic-nidec-eps v6 firmware (Settings > Toggles > Angle Steering, on by default).
+Angle steering for the Honda Civic with the Civic Angle Control EPS firmware (Settings > Toggles > Angle Steering, on by default).
 
 openpilot sends a steering angle instead of a torque and the EPS turns the wheel there itself. The EPS confirms the mode on CAN,
 and without that neither the car controller nor the panda lets a steering command through. Turned off, the Civic steers by

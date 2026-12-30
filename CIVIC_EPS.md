@@ -1,10 +1,11 @@
 # 2016 Civic with modified EPS firmware
 
 This fork steers a 2016-18 Honda Civic (Nidec, EPS 39990-TBA) by angle: openpilot sends the angle it wants and the EPS turns the
-wheel there itself, like in a Tesla. That needs the v6 EPS firmware, which is Honda's stock firmware plus the angle mode and steering down to 0 mph.
+wheel there itself, like in a Tesla. That needs the **Civic Angle Control** EPS firmware:
+Honda's stock firmware plus the angle mode and steering down to 0 mph.
 The reverse engineering lives in the private `civic-nidec-eps` repo.
 
-With v6 on the EPS:
+With Civic Angle Control on the EPS:
 
 | What steers | How |
 |---|---|
@@ -18,8 +19,8 @@ What's different from upstream:
   this safety code and reflashed automatically on first start. With it off, steering and its limits are upstream's.
 - While steering by angle, the blinker asks the model for a turn below 20 mph (see Tight turns).
 - Lost steering messages no longer leave the panda blocking every later one (see below).
-- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the v6 and stock images in `eps_tools/rwd/`.
-- Settings > EPS Firmware: flash v6 or stock from the device screen.
+- `eps_tools/`: EPS flasher (MIT, RiskyBiscuit-arc/eps-tools), with the Civic Angle Control and stock images in `eps_tools/rwd/`.
+- Settings > EPS Firmware: flash Civic Angle Control or stock from the device screen.
 - Gas and brake: mvl-boston's Nidec longitudinal (see below). While engaged with your foot on the gas, the panda lets openpilot repeat your pedal
   position to the PCM, up to the usual gas limit.
 
@@ -45,17 +46,17 @@ python3 -c "import cereal.messaging as m; sm=m.SubMaster(['pandaStates']); [sm.u
 python3 -c "import cereal.messaging as m; sm=m.SubMaster(['carState']); [(sm.update(100), print(sm['carState'].steeringTorque)) for _ in range(50)]"
 ```
 
-On an EPS without v6, the first drive shows a steering fault, because the EPS doesn't confirm the angle mode. openpilot then turns Angle Steering off
-for the next drive and shows an alert. Flashing v6 from the device screen turns it back on. After flashing over SSH, set it yourself in Settings > Toggles.
+On an EPS without Civic Angle Control, the first drive shows a steering fault, because the EPS doesn't confirm the angle mode. openpilot then turns Angle Steering off
+for the next drive and shows an alert. Flashing it from the device screen turns it back on. After flashing over SSH, set it yourself in Settings > Toggles.
 
 ## Flash the EPS
 
 Both firmware images ship in `eps_tools/rwd/`, so they're on the device after install:
-- `civic_v6_angle.rwd`: Honda's firmware plus the angle mode and steering down to 0 mph (v6).
+- `civic_angle_control.rwd`: Civic Angle Control, Honda's firmware plus the angle mode and steering down to 0 mph.
 - `Civic Stock (eps-tools).rwd`: Honda's stock firmware, to go back. Don't use the original
   `Civic Stock.rwd`: its header addresses the wrong CAN ID (0x18DA03F1), so eps-tools can't reach the EPS with it.
 
-On the device: **Settings > EPS Firmware**. Pick Modified or Stock, tap Start Flash with the car off, and follow
+On the device: **Settings > EPS Firmware**. Pick Civic Angle Control or Stock, tap Start Flash with the car off, and follow
 the screen. It shows every step and the flasher's full output:
 1. openpilot hands the panda to the flasher (`selfdrive/car/eps_flashd.py`; pandad stops until you finish).
 2. Ignition ON, engine OFF. The screen shows ignition and battery voltage from the panda. Below 11.8 V, or if it can't read the voltage, it won't flash,
@@ -79,15 +80,15 @@ driving. The log of the last run is in `/data/eps_flash.log`.
 
 Over SSH instead: `cd /data/openpilot/eps_tools && python3 flash.py` (stops openpilot, type FLASH to confirm).
 
-If an older modified firmware (4x, v2 to v5, or a v6 named `civic_steer0_v6_angle.rwd`) is on the EPS, flash this v6 before driving with this version. All of them
-report the same ID, so openpilot can't tell which one is on the EPS, and they steer up to four times as hard as openpilot's torque control expects.
+If another modified firmware (2x or 4x torque) is on the EPS, flash Civic Angle Control before driving with this version. openpilot can't always tell from
+the EPS's ID which one is on it, and those steer up to four times as hard as openpilot's torque control expects.
 
 ## Angle Steering
 
 The EPS closes the loop itself, 500 times a second. **It has only run in a simulator and an emulator, never in a car.** Next to 49 real Teslas on
 their own public drives, the simulated Civic follows the angle about as closely: 0.11 to 0.19 s behind, the Teslas 0.16 to 0.19 s. With stiffer steering than most Civics have it can be 0.3 s on the highway.
 
-1. Update openpilot, then flash v6 (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
+1. Update openpilot, then flash Civic Angle Control (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
 2. First check the stock side: unplug the comma and use Honda's own lane keeping, or drive with Settings > Toggles > Angle Steering off. It has to
    feel like a normal Civic.
 3. Parked, make sure Angle Steering is on. Changing it restarts openpilot, and it can't be changed while engaged.

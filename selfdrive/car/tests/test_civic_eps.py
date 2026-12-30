@@ -15,7 +15,7 @@ from openpilot.selfdrive.car import civic_angle, eps_flashd
 from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
-IMAGE = "civic_v6_angle.rwd"
+IMAGE = "civic_angle_control.rwd"
 
 
 class FakeParams(dict):
