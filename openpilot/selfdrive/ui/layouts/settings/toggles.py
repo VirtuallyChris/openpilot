@@ -26,6 +26,10 @@ DESCRIPTIONS = {
     "Send the EPS a steering angle and let it turn the wheel there itself. Needs the Civic Angle Control firmware from Settings > EPS Firmware, " +
     "and turns itself off if the EPS doesn't have it. When off, the Civic steers like in regular openpilot."
   ),
+  "CommaPedal": tr_noop(
+    "Press the gas with a comma pedal, if one is connected. Then openpilot engages with SET or RESUME at any speed and keeps the max speed itself, " +
+    "and the car's own cruise control stays off. When off, or without a pedal, the gas goes through the cruise control."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
@@ -60,6 +64,12 @@ class TogglesLayout(Widget):
         lambda: tr("Angle Steering"),
         DESCRIPTIONS["CivicAngleSteering"],
         "chffr_wheel.png",
+        True,
+      ),
+      "CommaPedal": (
+        lambda: tr("Comma Pedal"),
+        DESCRIPTIONS["CommaPedal"],
+        "disengage_on_accelerator.png",
         True,
       ),
       "IsLdwEnabled": (

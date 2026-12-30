@@ -7,18 +7,24 @@ from pathlib import Path
 from typing import Any
 
 import openpilot.cereal.messaging as messaging
-from opendbc.car import structs
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.honda import nidec_long
 from opendbc.car.honda.interface import CarInterface
-from opendbc.car.honda.values import CAR, CarControllerParams
+from opendbc.car.honda.values import CAR, DBC, CarControllerParams
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.safety.tests.libsafety import libsafety_py
+from openpilot.cereal import log
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.car import civic_angle, eps_flashd
+from openpilot.selfdrive.car import civic_angle, civic_pedal, eps_flashd
+from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
 IMAGE = "civic_angle_control.rwd"
+EventName = log.OnroadEvent.EventName
 
 
 def tmp_path():
@@ -106,6 +112,79 @@ class TestAngleMode(OpenpilotTestCase):
       _, angle, lac_log = LaC.update(True, CS, VM, lp, limited, -0.02, False, 0.1)
     assert abs(angle - CS.steeringAngleDeg) > 10
     assert lac_log.saturated == limited
+
+
+class TestCommaPedal(OpenpilotTestCase):
+  @staticmethod
+  def interface(params, pedal=True, angle=False):
+    fingerprint = gen_empty_fingerprint()
+    if pedal:
+      fingerprint[0][0x201] = 6
+    CI = CarInterface(CarInterface.get_params(CAR.HONDA_CIVIC, fingerprint, [], False, False, False))
+    CI = civic_pedal.apply_pedal_setting(CI, params)
+    return civic_angle.enable_angle_mode(CI, FakeParams({civic_angle.PARAM: angle}))
+
+  @parameterized.expand([(False,), (True,)], names=("angle",))
+  def test_setting(self, angle):
+    on, off = FakeParams({civic_pedal.PARAM: True}), FakeParams()
+    CI = self.interface(on, angle=angle)
+    assert not CI.CP.pcmCruise and CI.CP.safetyConfigs[-1].safetyParam == 128 + 64 * angle
+    assert CI.CS.pedal and CI.CC.nidec_long.pedal is not None
+
+    without = self.interface(on, pedal=False, angle=angle)
+    for CI in (without, self.interface(off, angle=angle)):
+      assert CI.CP.pcmCruise and CI.CP.safetyConfigs[-1].safetyParam == 64 * angle
+      assert not CI.CS.pedal and CI.CC.nidec_long.pedal is None
+      assert CI.CP.to_dict() == without.CP.to_dict()
+
+  def test_engages_with_the_buttons_like_the_panda(self):
+    CP = self.interface(FakeParams({civic_pedal.PARAM: True}), angle=True).CP
+    CI, safety = CarInterface(CP), libsafety_py.libsafety
+    safety.set_safety_hooks(structs.CarParams.SafetyModel.hondaNidec, CP.safetyConfigs[-1].safetyParam)
+    safety.init_tests()
+    packer = CANPacker(DBC[CAR.HONDA_CIVIC][Bus.pt])
+    events, cruise = CarEvents(CP), VCruiseHelper(CP)
+    self.frame, self.CS_prev = 0, structs.CarState()
+
+    def press(button, speed_kph, frames=10, main=1, brake=0, cruise_on=0):
+      """Names of the events while a button is down, whether the panda allows it and whether openpilot cancels the car's cruise control"""
+      names = set()
+      for _ in range(frames):
+        self.frame += 1
+        msgs = [packer.make_can_msg("ENGINE_DATA", 0, {"XMISSION_SPEED": speed_kph}),
+                packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": speed_kph for w in ("FL", "FR", "RL", "RR")}),
+                packer.make_can_msg("SCM_FEEDBACK", 0, {"MAIN_ON": main}),
+                packer.make_can_msg("SCM_BUTTONS", 0, {"CRUISE_BUTTONS": button}),
+                packer.make_can_msg("GAS_SENSOR", 0, {"INTERCEPTOR_GAS": 299, "INTERCEPTOR_GAS2": 597, "COUNTER_PEDAL": self.frame % 16}),
+                packer.make_can_msg("POWERTRAIN_DATA", 0, {"BRAKE_PRESSED": brake, "ACC_STATUS": cruise_on})]
+        safety.set_timer(self.frame * 10_000)
+        for addr, dat, bus in msgs:
+          safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
+        CS = CI.update([(self.frame * 10_000_000, msgs)])
+        names |= set(events.update(CS, self.CS_prev, structs.CarControl()).names)
+        cruise.update_v_cruise(CS, bool(safety.get_controls_allowed()), False)
+        self.CS_prev = CS
+      return names, bool(safety.get_controls_allowed()), CS
+
+    NONE, CANCEL, SET, RESUME = 0, 2, 3, 4
+    for speed in (0., 20., 100.):
+      for button in (SET, RESUME):
+        press(NONE, speed)
+        names, allowed, _ = press(button, speed)
+        assert EventName.buttonEnable not in names and not allowed
+        names, allowed, CS = press(NONE, speed, cruise_on=1)  # above 25 mph the car's cruise control comes on with it
+        assert EventName.buttonEnable in names and EventName.pcmEnable not in names and allowed
+        assert CS.cruiseState.enabled and not CS.gasPressed  # controlsd cancels it, that's no reason to disengage
+        names, allowed, _ = press(NONE, speed)
+        assert allowed and EventName.cruiseDisabled not in names and EventName.speedTooLow not in names
+        names, allowed, _ = press(CANCEL, speed)
+        assert EventName.buttonCancel in names and not allowed
+
+    # and never with the main switch off
+    press(NONE, 50., main=0)
+    press(SET, 50., main=0)
+    names, allowed, _ = press(NONE, 50., main=0)
+    assert not allowed and EventName.wrongCarMode in names
 
 
 class TestEpsFlasher(OpenpilotTestCase):

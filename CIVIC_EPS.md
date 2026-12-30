@@ -26,6 +26,7 @@ What's different from upstream:
 - Drives go to your own server (`API_HOST` in `openpilot/common/api.py`), on Wi-Fi, never to comma. No comma account, pairing or remote access.
 - Gas and brake: mvl-boston's Nidec longitudinal (see below). While engaged with your foot on the gas, the panda lets openpilot repeat your pedal
   position to the PCM, up to the usual gas limit.
+- Comma pedal: found by itself, and then openpilot presses the gas pedal instead of asking the cruise control (see below).
 
 ## Install
 
@@ -151,3 +152,19 @@ gas-pedal override, and the brake gain and coast decel are learned per speed ban
 It learns while you drive, so the first few drives are the least refined. Learned values are saved once a
 minute in the `HondaNidecLongLearned` param. To start over:
 `rm /data/params/d/HondaNidecLongLearned` with the car off.
+
+## Comma pedal
+
+A comma pedal sits in the wiring of the gas pedal and lets openpilot press it. The car answers its gas pedal in about 0.6 s, its cruise
+control in about 1.1 s. In the sim the car then misses the planned acceleration by 0.13 m/s^2 instead of 0.21, and drives off from
+a stop about as planned. It hasn't been driven yet, so try it in an empty lot first.
+
+- **Hooking it up:** in the gas pedal's connector, and to the car's CAN bus that the harness is on (F-CAN). It needs comma's pedal firmware, and that has to be
+  on the board already: nothing here flashes it. openpilot finds the pedal by its message (`0x201`, 6 bytes, bus 0) when the ignition comes on.
+- **Engaging:** turn the main switch on and press SET or RES, at any speed. openpilot keeps the max speed itself (it starts at your speed, or 25 mph if you are slower), and turns the
+  car's own cruise control off whenever that comes on. Brake, CANCEL and the main switch disengage. With your foot on the gas openpilot sends none.
+- **How it's tuned:** `opendbc/car/honda/nidec_pedal.py` has the acceleration for each pedal position and speed, from 4 hours of this
+  car driven by foot. The hill and the plan 0.6 s ahead go in as well, and a small integral corrects the rest.
+- **Limits:** at most 180 of the pedal's 255 units, never together with the brake. The panda blocks more than that, and any gas while openpilot isn't engaged
+  or your foot is on the pedal (safety param 128). Without commands for 0.2 s the board only passes your foot through, and after 2 s of that openpilot shows a cruise fault.
+- **Going back:** Settings > Toggles > Comma Pedal off, and the gas goes through the cruise control again.
