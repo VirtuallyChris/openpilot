@@ -161,10 +161,10 @@ a stop about as planned. It hasn't been driven yet, so try it in an empty lot fi
 
 - **Hooking it up:** in the gas pedal's connector, and to the car's CAN bus that the harness is on (F-CAN). It needs comma's pedal firmware, and that has to be
   on the board already: nothing here flashes it. openpilot finds the pedal by its message (`0x201`, 6 bytes, bus 0) when the ignition comes on.
-- **Engaging:** turn the main switch on and press SET or RES, at any speed. openpilot keeps the max speed itself (it starts at your speed, or 25 mph if you are slower), and turns the
+- **Engaging:** turn the main switch on and press SET, at any speed. RES works once there's a max speed to go back to. openpilot keeps the max speed itself (it starts at your speed, or 25 mph if you are slower), and turns the
   car's own cruise control off whenever that comes on. Brake, CANCEL and the main switch disengage. With your foot on the gas openpilot sends none.
 - **How it's tuned:** `opendbc/car/honda/nidec_pedal.py` has the acceleration for each pedal position and speed, from 4 hours of this
   car driven by foot. The hill and the plan 0.6 s ahead go in as well, and a small integral corrects the rest.
-- **Limits:** at most 180 of the pedal's 255 units, never together with the brake. The panda blocks more than that, and any gas while openpilot isn't engaged
-  or your foot is on the pedal (safety param 128). Without commands for 0.2 s the board only passes your foot through, and after 2 s of that openpilot shows a cruise fault.
+- **Limits:** at most 180 of the pedal's 255 units, never together with the brake or Honda's emergency braking, and only in D, S or L. The panda blocks more than that, and any gas while openpilot isn't engaged,
+  Honda's emergency braking is on or your foot is on the pedal (safety param 128). Without commands for 0.2 s the board only passes your foot through, and after 2 s of that openpilot shows a cruise fault.
 - **Going back:** Settings > Toggles > Comma Pedal off, and the gas goes through the cruise control again.
