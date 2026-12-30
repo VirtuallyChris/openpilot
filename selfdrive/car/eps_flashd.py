@@ -378,6 +378,7 @@ class EpsFlasher:
       detail += "\nWarning: " + ". ".join(self.warnings) + ". If the EPS light stays on or there's no assist, flash it again."
     self.params.put_bool(ANGLE_PARAM, has_angle_mode(self.name))
     self.params.remove(NO_ANGLE_MODE_ALERT)
+    self.params.remove("CarParamsCache")  # has the old EPS version, and a modified one (with a comma) means dashcam mode
     self.set_unfinished_alert(False)
     self.set_state("done", detail, progress=1.0, at_risk=False)
     self.wait_command({"exit"})

@@ -143,8 +143,9 @@ class TestEpsFlasher:
   @pytest.mark.parametrize("before", [True, False])
   @pytest.mark.parametrize("image, angle", [(IMAGE, True), ("Civic Stock (eps-tools).rwd", False)])
   def test_angle_steering_follows_the_firmware(self, image, angle, before):
-    self.params.update({REQUEST: image, civic_angle.PARAM: before, civic_angle.NO_ANGLE_MODE_ALERT: {"text": ""}})
+    self.params.update({REQUEST: image, civic_angle.PARAM: before, civic_angle.NO_ANGLE_MODE_ALERT: {"text": ""}, "CarParamsCache": b"old"})
     self.flasher(["exit"]).done()
+    assert "CarParamsCache" not in self.params
     assert civic_angle.NO_ANGLE_MODE_ALERT not in self.params
     assert self.params[civic_angle.PARAM] == angle
 
