@@ -85,6 +85,19 @@ class TestAngleMode:
     _, angle, _ = LaC.update(True, CS, VM, lp, False, -0.02, False, 0.1)
     assert VM.calc_curvature(math.radians(angle), 10., 0.) == pytest.approx(0.02, rel=1e-3)
 
+  @pytest.mark.parametrize("limited", [False, True])
+  def test_turn_alert_only_at_the_limits(self, limited):
+    # a wheel that's still on its way to the angle is no reason for "Turn Exceeds Steering Limit"
+    CP = self.interface(FakeParams({civic_angle.PARAM: True})).CP
+    LaC = LatControlAngle(CP, None, 0.01)
+    CS, VM = structs.CarState(), VehicleModel(CP)
+    CS.vEgo = 10.
+    lp = messaging.new_message("liveParameters").liveParameters
+    for _ in range(300):
+      _, angle, lac_log = LaC.update(True, CS, VM, lp, limited, -0.02, False, 0.1)
+    assert abs(angle - CS.steeringAngleDeg) > 10
+    assert lac_log.saturated == limited
+
 
 class TestEpsFlasher:
   @pytest.fixture(autouse=True)
@@ -253,6 +266,16 @@ class TestEpsFlasher:
     f.done()
     assert during == [(True, True)]
     assert not write_in_progress(self.params) and not self.params[UNFINISHED_ALERT]
+
+  @pytest.mark.parametrize("answer, says", [("SECURITY_ACCESS - service not supported in active session", "ACCESSORY"), ("timeout", "see the log")])
+  def test_dry_run_in_accessory(self, monkeypatch, answer, says):
+    t = eps_flashd.eps_tools()
+    monkeypatch.setattr(t, "run_eps_update", lambda *a, **kw: [sys.executable, "-c", f"print({t.REAL_CLIENT_MARKER!r});raise SystemExit({answer!r})"])
+    f = self.flasher(["retry"])
+    f.path, f.bus, f.retry_step = eps_flashd.image_path(IMAGE), 0, f.ignition
+    assert f.dry_run() == f.error
+    assert says in self.params[STATE]["detail"]
+    assert f.error() == f.ignition  # asks for the ignition again
 
   def test_software_id_is_kept_for_a_retry(self, monkeypatch):
     t = eps_flashd.eps_tools()

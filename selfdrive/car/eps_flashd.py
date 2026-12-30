@@ -42,6 +42,7 @@ UNFINISHED_WRITE_TIMEOUT_S = SEED_TIMEOUT_S + 300  # an eps-update.py that outli
 IDLE_TIMEOUT_S = 1800  # flash mode keeps the device on and pandad off, so don't stay in it forever
 LOW_VOLTAGE = 12.0  # the screen shows it in amber
 MIN_VOLTAGE = 11.0  # the EPS itself takes the ignition for off below 9 V
+NO_IGNITION_MARKER = "not supported in active session"  # without the ignition, also in ACCESSORY, the EPS leaves the diagnostic session
 POLL_S = 0.2
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
@@ -284,7 +285,7 @@ class EpsFlasher:
 
   def ignition(self, message=None):
     self.retry_step = self.ignition
-    self.set_state("ignition", message or "Turn the ignition ON with the engine OFF (A/C off, charger on if you have one), " +
+    self.set_state("ignition", message or "Turn the ignition ON, not just to ACCESSORY, with the engine OFF (A/C off, charger on if you have one), " +
                                "then tap Continue.", progress=None)
     while True:
       cmd = self.wait_command({"continue", "exit"}, poll=self.poll_panda)
@@ -335,6 +336,9 @@ class EpsFlasher:
     if rc != 0 or self.tools.DRY_RUN_OK_MARKER not in out:
       if self.tools.SEED_LOCKOUT_MARKER in out:
         detail = "The EPS kept its security delay for 10 minutes. Leave the ignition ON and tap Retry."
+      elif NO_IGNITION_MARKER in out.lower():
+        detail = "The EPS says the ignition is off, so the car is probably in ACCESSORY. Nothing was erased. Switch it to ON " + \
+                 "(all the dash lights come on, engine OFF), then tap Retry."
       else:
         detail = "The dry run failed (see the log). Nothing was erased."
       self.set_state("error", detail)
