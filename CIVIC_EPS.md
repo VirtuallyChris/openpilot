@@ -113,7 +113,7 @@ How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
 - Angle and angle change are limited by speed with the same vehicle-model checks as Tesla's (lateral acceleration and
   jerk), with a hard limit of 384 degrees and 4 degrees per message. openpilot itself stays at 3 degrees per message.
 - Steering has to start from where the wheel is, and the command is zero whenever openpilot isn't steering.
-- The EPS gives way bit by bit as you pull: from 1.5 Nm, down to nothing at about 3 Nm. After that only
+- The EPS gives way bit by bit as you pull: from 2.1 Nm, down to nothing at about 3 Nm. After that only
   some drag is left while the wheel moves.
 - Holding the wheel firmly makes openpilot let go of it, and the panda enforces that too. It takes over again after the
   wheel has been free for 0.1 s. Tesla's own EPS does this part; here Honda's watchdog would otherwise shut off steering.
