@@ -10,6 +10,7 @@ from openpilot.system.ui.widgets import DialogResult
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+ALWAYS_ON = ("RecordFront", "RecordAudio")  # set by manager at every start
 
 # Description constants
 DESCRIPTIONS = {
@@ -32,9 +33,9 @@ DESCRIPTIONS = {
     "without a turn signal activated while driving over 31 mph (50 km/h)."
   ),
   "AlwaysOnDM": tr_noop("Enable driver monitoring even when openpilot is not engaged."),
-  'RecordFront': tr_noop("Upload data from the driver facing camera and help improve the driver monitoring algorithm."),
+  'RecordFront': tr_noop("Always on in this fork. The driver facing camera is recorded and uploaded to your own server with the rest of the drive."),
   "IsMetric": tr_noop("Display speed in km/h instead of mph."),
-  "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
+  "RecordAudio": tr_noop("Always on in this fork. Microphone audio is recorded while driving and uploaded to your own server with the video."),
 }
 
 
@@ -124,7 +125,7 @@ class TogglesLayout(Widget):
       )
 
       try:
-        locked = self._params.get_bool(param + "Lock")
+        locked = param in ALWAYS_ON or self._params.get_bool(param + "Lock")
       except UnknownKeyName:
         locked = False
       toggle.action_item.set_enabled(not locked)

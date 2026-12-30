@@ -36,8 +36,9 @@ def manager_init() -> None:
   if build_metadata.release_channel:
     params.clear_all(ParamKeyFlag.DEVELOPMENT_ONLY)
 
-  if params.get_bool("RecordFrontLock"):
-    params.put_bool("RecordFront", True)
+  # the driver camera and the microphone are always recorded, for the drives on our own server
+  params.put_bool("RecordFront", True)
+  params.put_bool("RecordAudio", True)
 
   # set unset params to their default value
   for k in params.all_keys():

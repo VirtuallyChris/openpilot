@@ -49,8 +49,9 @@ class TogglesLayoutMici(NavWidget):
     )
 
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
-    record_front.set_enabled(False if ui_state.params.get_bool("RecordFrontLock") else (lambda: not ui_state.engaged))
-    record_mic.set_enabled(lambda: not ui_state.engaged)
+    # always on in this fork: manager sets both at every start
+    record_front.set_enabled(False)
+    record_mic.set_enabled(False)
 
     if ui_state.params.get_bool("ShowDebugInfo"):
       gui_app.set_show_touches(True)
