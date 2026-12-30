@@ -203,7 +203,7 @@ class TestEpsFlasher:
     f.run()
     assert REQUEST not in self.params and self.params[STATE]["step"] == "finished"
 
-  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.4, False, True), (11.5, False, False), (None, False, False), (11.5, True, True), (None, True, True)])
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(11.0, False, True), (10.9, False, False), (None, False, False), (10.9, True, True), (None, True, True)])
   def test_low_battery(self, volts, at_risk, goes_on):
     f = self.flasher(["continue", "exit"])
     f.state.update(voltage=volts, at_risk=at_risk)
@@ -215,10 +215,10 @@ class TestEpsFlasher:
     self.params[UNFINISHED_ALERT] = {"text": ""}  # EpsFlashState and its at_risk are gone
     f = self.flasher(["continue"])
     assert not f.state["at_risk"]
-    f.state.update(voltage=11.5)
+    f.state.update(voltage=10.9)
     assert f.ignition() == f.probe
 
-  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (11.5, False, False), (None, False, False), (11.5, True, True), (None, True, True)])
+  @pytest.mark.parametrize("volts, at_risk, goes_on", [(12.1, False, True), (10.9, False, False), (None, False, False), (10.9, True, True), (None, True, True)])
   def test_battery_drained_before_the_write(self, volts, at_risk, goes_on):
     f = self.flasher(["flash", "exit"])
     f.state.update(voltage=12.4, at_risk=at_risk)

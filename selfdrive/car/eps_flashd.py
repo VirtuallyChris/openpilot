@@ -41,7 +41,7 @@ PANDAD_EXIT_TIMEOUT_S = 30
 UNFINISHED_WRITE_TIMEOUT_S = SEED_TIMEOUT_S + 300  # an eps-update.py that outlived its daemon
 IDLE_TIMEOUT_S = 1800  # flash mode keeps the device on and pandad off, so don't stay in it forever
 LOW_VOLTAGE = 12.0  # the screen shows it in amber
-MIN_VOLTAGE = 11.8
+MIN_VOLTAGE = 11.0  # the EPS itself takes the ignition for off below 9 V
 POLL_S = 0.2
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
