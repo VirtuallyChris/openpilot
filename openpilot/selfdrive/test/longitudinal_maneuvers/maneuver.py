@@ -117,6 +117,9 @@ class Maneuver:
 
   def evaluate(self):
     CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    # the plan's accel is applied at once here, so plan for the default actuator delay, not the Civic's
+    # (this fork's Nidec longitudinal sets 0.25 s for the real car)
+    CP.longitudinalActuatorDelay = 0.15
     self.planner = LongitudinalPlanner(CP, init_v=self.v_ego[0])
     self.track = Track(0, float(self.v_lead[0]), KalmanParams(DT_MDL))
     for i in range(len(self.t) - 1):

@@ -7,8 +7,8 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.layouts.settings.eps_flash import blocked_by_flash
 from openpilot.selfdrive.ui.layouts.training_guide import TrainingGuide
-from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import multilang, tr, tr_noop
 from openpilot.system.ui.widgets import Widget, DialogResult
@@ -20,7 +20,6 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 # Description constants
 DESCRIPTIONS = {
-  'pair_device': tr_noop("Pair your device with comma connect (connect.comma.ai) and claim your comma prime offer."),
   'cabin_camera': tr_noop("Preview the cabin camera to ensure that driver monitoring has good visibility. (vehicle must be off)"),
   'reset_calibration': tr_noop("openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
   'review_guide': tr_noop("Review the rules, features, and limitations of openpilot"),
@@ -42,10 +41,6 @@ class DeviceLayout(Widget):
     ui_state.add_offroad_transition_callback(self._offroad_transition)
 
   def _initialize_items(self):
-    self._pair_device_btn = button_item(lambda: tr("Pair Device"), lambda: tr("PAIR"), lambda: tr(DESCRIPTIONS['pair_device']),
-                                        callback=lambda: gui_app.push_widget(PairingDialog()))
-    self._pair_device_btn.set_visible(lambda: not ui_state.prime_state.is_paired())
-
     self._reset_calib_btn = button_item(lambda: tr("Reset Calibration"), lambda: tr("RESET"), lambda: tr(DESCRIPTIONS['reset_calibration']),
                                         callback=self._reset_calibration_prompt)
     self._reset_calib_btn.set_description_opened_callback(self._update_calib_description)
@@ -56,7 +51,6 @@ class DeviceLayout(Widget):
     items = [
       text_item(lambda: tr("Dongle ID"), self._params.get("DongleId") or (lambda: tr("N/A"))),
       text_item(lambda: tr("Serial"), self._params.get("HardwareSerial") or (lambda: tr("N/A"))),
-      self._pair_device_btn,
       button_item(lambda: tr("Cabin Camera"), lambda: tr("PREVIEW"), lambda: tr(DESCRIPTIONS['cabin_camera']),
                   callback=lambda: gui_app.push_widget(CabinCameraDialog()), enabled=ui_state.is_offroad),
       self._reset_calib_btn,
@@ -74,7 +68,6 @@ class DeviceLayout(Widget):
   def show_event(self):
     super().show_event()
     self._scroller.show_event()
-    ui_state.prime_state.start_onroad_fetch_window()
 
   def _render(self, rect):
     self._scroller.render(rect)
@@ -160,6 +153,8 @@ class DeviceLayout(Widget):
     self._reset_calib_btn.set_description(desc)
 
   def _reboot_prompt(self):
+    if blocked_by_flash():
+      return
     if ui_state.engaged:
       gui_app.push_widget(alert_dialog(tr("Disengage to Reboot")))
       return
@@ -172,6 +167,8 @@ class DeviceLayout(Widget):
     gui_app.push_widget(dialog)
 
   def _power_off_prompt(self):
+    if blocked_by_flash():
+      return
     if ui_state.engaged:
       gui_app.push_widget(alert_dialog(tr("Disengage to Power Off")))
       return

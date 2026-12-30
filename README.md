@@ -104,12 +104,11 @@ NO WARRANTY EXPRESSED OR IMPLIED.**
 <details>
 <summary>User Data and comma Account</summary>
 
-By default, openpilot uploads driving data to our servers. You can also access your data through [comma connect](https://connect.comma.ai/). We use your data to train better models and improve openpilot for everyone.
+This fork sends nothing to comma. Every drive goes to its owner's own server instead, over Wi-Fi: all the logs and the full size video. The address is `API_HOST` in `openpilot/common/api.py`, and the server is the private repo `VirtuallyChris/drives`. comma connect doesn't work with it.
 
 openpilot is open source software, and users can disable data collection if they wish.
 
 openpilot logs the road-facing cameras, CAN, GPS, IMU, magnetometer, thermal sensors, crashes, and operating system logs.
 The driver-facing camera and microphone are only logged if you explicitly opt-in in settings.
 
-By using openpilot, you agree to [our Privacy Policy](https://comma.ai/privacy). You understand that use of this software or its related services will generate certain types of user data, which may be logged and stored at the sole discretion of comma. By accepting this agreement, you grant an irrevocable, perpetual, worldwide right to comma for the use of this data.
 </details>

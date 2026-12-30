@@ -48,6 +48,7 @@ class LongitudinalPlanner:
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+    self.a_plan = np.zeros(CONTROL_N)
 
   def update(self, sm):
     v_ego = sm['carState'].vEgo
@@ -121,7 +122,25 @@ class LongitudinalPlanner:
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
+    self.a_plan = self.get_a_plan(sm['modelV2'], v_cruise, a_cruise_min, output_a_target_e2e - sm['modelV2'].action.desiredAcceleration)
+
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def get_a_plan(self, model, v_cruise, a_cruise_min, e2e_offset):
+    """The accel ahead: at every moment the lowest of the lead, cruise and model plans, like output_a_target is for now.
+    Upstream publishes the lead plan, which speeds up freely without a lead. The Civic's gas answers about a second late,
+    so its controller has to know what really comes next."""
+    a_plan = np.array(self.a_desired_trajectory)
+    if len(model.acceleration.x) == len(ModelConstants.T_IDXS):
+      a_plan = np.minimum(a_plan, np.array(model.acceleration.x)[:CONTROL_N] + e2e_offset)
+    v, a_cruise = self.v_desired_filter.x, self.a_cruise
+    for i, dt in enumerate(np.diff(CONTROL_N_T_IDX, append=CONTROL_N_T_IDX[-1])):
+      a_plan[i] = np.clip(min(a_plan[i], a_cruise), ACCEL_MIN, ACCEL_MAX)
+      if i > 0 and v <= 0.0:
+        a_plan[i] = max(a_plan[i], 0.0)
+      v = max(v + a_plan[i] * dt, 0.0)
+      a_cruise = get_cruise_accel(v_cruise, v, a_cruise, a_plan[i], dt, a_cruise_min)
+    return a_plan
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
@@ -134,7 +153,7 @@ class LongitudinalPlanner:
     longitudinalPlan.solverExecutionTime = self.mpc.solve_time
 
     longitudinalPlan.speeds = self.v_desired_trajectory.tolist()
-    longitudinalPlan.accels = self.a_desired_trajectory.tolist()
+    longitudinalPlan.accels = self.a_plan.tolist()
     longitudinalPlan.jerks = self.j_desired_trajectory.tolist()
 
     longitudinalPlan.hasLead = sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present

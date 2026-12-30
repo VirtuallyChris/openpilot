@@ -46,7 +46,7 @@ class PrimeState:
     self._commacare = False
     self._onroad_fetch_window_start = float('-inf')
 
-    set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
+    set_offroad_alert("Offroad_Pairing", False)  # not in this fork
 
     self._running = False
     self._thread = None

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from unittest import mock
 
 import openpilot.system.loggerd.deleter as deleter
+import openpilot.system.loggerd.uploader as uploader
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
 
 Stats = namedtuple("Stats", ['f_bavail', 'f_blocks', 'f_frsize'])
@@ -43,6 +44,16 @@ class TestDeleter(UploaderTestCase):
       self.make_file_with_data(self.seg_format.format(0), self.f_type),
       self.make_file_with_data(self.seg_format.format(1), self.f_type),
       self.make_file_with_data(self.seg_format2.format(0), self.f_type),
+    ])
+
+  def test_delete_uploaded_first(self):
+    # partly sent isn't sent
+    self.make_file_with_data(self.seg_format.format(1), "rlog.zst", upload_xattr=uploader.UPLOAD_ATTR_VALUE)
+    self.assertDeleteOrder([
+      self.make_file_with_data(self.seg_format.format(2), self.f_type, upload_xattr=uploader.UPLOAD_ATTR_VALUE),
+      self.make_file_with_data(self.seg_format2.format(0), self.f_type, upload_xattr=uploader.UPLOAD_ATTR_VALUE),
+      self.make_file_with_data(self.seg_format.format(0), self.f_type),
+      self.make_file_with_data(self.seg_format.format(1), self.f_type),
     ])
 
   def test_delete_many_preserved(self):

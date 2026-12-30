@@ -3,8 +3,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.widgets.offroad_alerts import UpdateAlert, OffroadAlert
-from openpilot.selfdrive.ui.widgets.prime import PrimeWidget
-from openpilot.selfdrive.ui.widgets.setup import SetupWidget
+from openpilot.selfdrive.ui.widgets.drives import DrivesLinkWidget, DrivesStatusWidget
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
 from openpilot.system.ui.lib.multilang import tr, trn
@@ -41,9 +40,7 @@ class HomeLayout(Widget):
     self.update_available = False
     self.alert_count = 0
     self._version_text = ""
-    self._prev_update_available = False
     self._prev_alerts_present = False
-    self._notification_image: str | None = None
 
     self.header_rect = rl.Rectangle(0, 0, 0, 0)
     self.content_rect = rl.Rectangle(0, 0, 0, 0)
@@ -53,8 +50,8 @@ class HomeLayout(Widget):
     self.update_notif_rect = rl.Rectangle(0, 0, 200, HEADER_HEIGHT - 10)
     self.alert_notif_rect = rl.Rectangle(0, 0, 220, HEADER_HEIGHT - 10)
 
-    self._prime_widget = PrimeWidget()
-    self._setup_widget = SetupWidget()
+    self._drives_status = DrivesStatusWidget()
+    self._drives_link = DrivesLinkWidget()
 
     self._setup_callbacks()
 
@@ -180,13 +177,10 @@ class HomeLayout(Widget):
     self.offroad_alert.render(self.content_rect)
 
   def _render_left_column(self):
-    if self._notification_image is not None:
-      rl.draw_texture_ex(gui_app.texture(self._notification_image), rl.Vector2(self.left_column_rect.x, self.left_column_rect.y), 0.0, 1.0, rl.WHITE)
-    else:
-      self._prime_widget.render(self.left_column_rect)
+    self._drives_status.render(self.left_column_rect)
 
   def _render_right_column(self):
-    self._setup_widget.render(self.right_column_rect)
+    self._drives_link.render(self.right_column_rect)
 
   def _refresh(self):
     self._version_text = self._get_version_text()
@@ -194,21 +188,18 @@ class HomeLayout(Widget):
     alert_count = self.offroad_alert.refresh()
     alerts_present = alert_count > 0
 
-    # Show panels on transition from no alert/update to any alerts/update
-    if not update_available and not alerts_present:
+    # Show the alerts panel on transition to any alerts. The update panel never opens on its own;
+    # it's opened from the UPDATE button in the header.
+    if self.current_state == HomeLayoutState.UPDATE and not update_available:
+      self._set_state(HomeLayoutState.ALERTS if alerts_present else HomeLayoutState.HOME)
+    elif self.current_state == HomeLayoutState.ALERTS and not alerts_present:
       self._set_state(HomeLayoutState.HOME)
-    elif update_available and ((not self._prev_update_available) or (not alerts_present and self.current_state == HomeLayoutState.ALERTS)):
-      self._set_state(HomeLayoutState.UPDATE)
-    elif alerts_present and ((not self._prev_alerts_present) or (not update_available and self.current_state == HomeLayoutState.UPDATE)):
+    elif alerts_present and not self._prev_alerts_present:
       self._set_state(HomeLayoutState.ALERTS)
 
     self.update_available = update_available
     self.alert_count = alert_count
-    self._prev_update_available = update_available
     self._prev_alerts_present = alerts_present
-
-    notifications = self.params.get("Notifications")
-    self._notification_image = notifications[0]["image"] if notifications else None
 
   def _get_version_text(self) -> str:
     brand = "openpilot"

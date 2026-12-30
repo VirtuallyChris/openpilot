@@ -15,6 +15,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.selfdrive.car.eps_flashd import write_in_progress
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -34,11 +35,9 @@ def manager_init() -> None:
   if build_metadata.release_channel:
     params.clear_all(ParamKeyFlag.DEVELOPMENT_ONLY)
 
-  if params.get_bool("RecordFrontLock"):
-    params.put_bool("RecordFront", True, block=True)
-
-  if params.get_bool("AlwaysOnDMLock"):
-    params.put_bool("AlwaysOnDM", True, block=True)
+  # the cabin camera and the microphone are always recorded, for the drives on our own server
+  params.put_bool("RecordFront", True, block=True)
+  params.put_bool("RecordAudio", True, block=True)
 
   # set unset params to their default value
   for k in params.all_keys():
@@ -66,7 +65,7 @@ def manager_init() -> None:
   params.put("HardwareSerial", serial, block=True)
 
   # set dongle id
-  reg_res = register(show_spinner=True)
+  reg_res = register()
   if reg_res:
     dongle_id = reg_res
   else:
@@ -109,7 +108,7 @@ def manager_thread() -> None:
 
   ignore: list[str] = []
   if params.get("DongleId") in (None, UNREGISTERED_DONGLE_ID):
-    ignore += ["manage_athenad", "uploader"]
+    ignore += ["uploader"]
   if os.getenv("NOBOARD") is not None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
@@ -120,6 +119,7 @@ def manager_thread() -> None:
   params.put_bool("IsOffroad", True, block=True)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
 
+  flasher = managed_processes["eps_flashd"]
   started_prev = False
   ignition_prev = False
 
@@ -168,6 +168,11 @@ def manager_thread() -> None:
     shutdown = False
     for param in ("DoUninstall", "DoShutdown", "DoReboot"):
       if params.get_bool(param):
+        # an interrupted write leaves the EPS without firmware
+        if flasher.proc is not None and flasher.proc.is_alive() and write_in_progress(params):
+          params.remove(param)
+          cloudlog.error(f"{param} ignored, the EPS firmware is being written")
+          continue
         shutdown = True
         params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
         cloudlog.warning(f"Shutting down manager - {param} set")

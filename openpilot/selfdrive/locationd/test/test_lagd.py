@@ -68,6 +68,11 @@ class TestLagd(OpenpilotTestCase):
     assert lag == msg.lateralDelay.lateralDelayEstimate
     assert valid_blocks == msg.lateralDelay.validBlocks
 
+    # the delay learned while steering by torque says nothing about steering by angle
+    other = CP.as_builder()
+    other.steerControlType = "torque" if CP.steerControlType == "angle" else "angle"
+    assert retrieve_initial_lag(params, other.as_reader()) is None
+
   def test_read_invalid_saved_params(self, subtests):
     params = Params()
 

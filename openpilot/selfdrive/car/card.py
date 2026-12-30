@@ -20,6 +20,7 @@ from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.civic_angle import AngleModeCheck, enable_angle_mode
 
 REPLAY = "REPLAY" in os.environ
 
@@ -99,6 +100,8 @@ class Car:
           cached_params = _cached_params
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params)
+      # Civic with the Civic Angle Control firmware: steer by angle unless that's turned off in Settings > Toggles
+      self.CI = enable_angle_mode(self.CI, self.params)
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
       self.CP = self.CI.CP
 
@@ -150,6 +153,8 @@ class Car:
     self.params.put("CarParamsCache", cp_bytes)
     self.params.put("CarParamsPersistent", cp_bytes)
 
+    self.angle_mode_check = AngleModeCheck(self.CP, self.params)
+
     self.v_cruise_helper = VCruiseHelper(self.CP)
 
     self.is_metric = self.params.get_bool("IsMetric")
@@ -166,6 +171,7 @@ class Car:
 
     # Update carState from CAN
     CS = self.CI.update(can_list)
+    self.angle_mode_check.update(self.CI.CS, CS)
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

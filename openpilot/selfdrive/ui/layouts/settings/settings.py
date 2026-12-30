@@ -3,8 +3,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from collections.abc import Callable
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+from openpilot.selfdrive.ui.layouts.settings.eps_flash import EpsFlashLayout
 from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
-from openpilot.selfdrive.ui.layouts.settings.firehose import FirehoseLayout
 from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
 from openpilot.selfdrive.ui.layouts.settings.toggles import TogglesLayout
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
@@ -19,6 +19,7 @@ SIDEBAR_WIDTH = 500
 CLOSE_BTN_SIZE = 200
 CLOSE_ICON_SIZE = 70
 NAV_BTN_HEIGHT = 110
+NAV_FONT_SIZE = 65
 PANEL_MARGIN = 50
 
 # Colors
@@ -35,8 +36,8 @@ class PanelType(IntEnum):
   NETWORK = 1
   TOGGLES = 2
   SOFTWARE = 3
-  FIREHOSE = 4
-  DEVELOPER = 5
+  DEVELOPER = 4
+  EPS_FLASH = 5
 
 
 @dataclass
@@ -60,8 +61,8 @@ class SettingsLayout(Widget):
       PanelType.NETWORK: PanelInfo(tr_noop("Network"), NetworkUI(wifi_manager)),
       PanelType.TOGGLES: PanelInfo(tr_noop("Toggles"), TogglesLayout()),
       PanelType.SOFTWARE: PanelInfo(tr_noop("Software"), SoftwareLayout()),
-      PanelType.FIREHOSE: PanelInfo(tr_noop("Firehose"), FirehoseLayout()),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayout()),
+      PanelType.EPS_FLASH: PanelInfo(tr_noop("EPS Firmware"), EpsFlashLayout()),
     }
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
@@ -124,11 +125,16 @@ class SettingsLayout(Widget):
       text_color = TEXT_SELECTED if is_selected else TEXT_NORMAL
       # Draw button text (right-aligned)
       panel_name = tr(panel_info.name)
-      text_size = measure_text_cached(self._font_medium, panel_name, 65)
+      font_size = NAV_FONT_SIZE
+      text_size = measure_text_cached(self._font_medium, panel_name, font_size)
+      if text_size.x > button_rect.width:
+        # shrink long names instead of running off the left edge
+        font_size = int(font_size * button_rect.width / text_size.x)
+        text_size = measure_text_cached(self._font_medium, panel_name, font_size)
       text_pos = rl.Vector2(
         button_rect.x + button_rect.width - text_size.x, button_rect.y + (button_rect.height - text_size.y) / 2
       )
-      rl.draw_text_ex(self._font_medium, panel_name, text_pos, 65, 0, text_color)
+      rl.draw_text_ex(self._font_medium, panel_name, text_pos, font_size, 0, text_color)
 
       # Store button rect for click detection
       panel_info.button_rect = button_rect

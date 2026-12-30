@@ -8,9 +8,12 @@ LaneChangeDirection = log.LaneChangeDirection
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
+TURN_PULSE_PERIOD = 4.5  # s, the model only sees the start of a desire, and for the 5 s of its history
 
 class DesireHelper:
-  def __init__(self):
+  def __init__(self, turn_desires=False):
+    self.turn_desires = turn_desires
+    self.turn_timer = 0.0
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
@@ -82,3 +85,13 @@ class DesireHelper:
         self.desire = log.Desire.laneChangeLeft
       elif self.lane_change_direction == LaneChangeDirection.right:
         self.desire = log.Desire.laneChangeRight
+
+    # Below lane change speed the blinker asks the model for a turn, repeated for as long as it's on
+    if self.turn_desires and lateral_active and one_blinker and below_lane_change_speed and self.lane_change_state == LaneChangeState.off:
+      self.turn_timer += DT_MDL
+      if self.turn_timer > TURN_PULSE_PERIOD:
+        self.turn_timer = 0.0
+      else:
+        self.desire = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
+    else:
+      self.turn_timer = 0.0

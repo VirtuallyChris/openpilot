@@ -5,7 +5,7 @@ import threading
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
-from openpilot.system.loggerd.uploader import listdir_by_creation
+from openpilot.system.loggerd.uploader import listdir_by_creation, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
 from openpilot.system.loggerd.xattr_cache import getxattr
 
 MIN_BYTES = 5 * 1024 * 1024 * 1024
@@ -20,6 +20,15 @@ PRESERVE_COUNT = 5
 
 def has_preserve_xattr(d: str) -> bool:
   return getxattr(os.path.join(Paths.log_root(), d), PRESERVE_ATTR_NAME) == PRESERVE_ATTR_VALUE
+
+
+def is_uploaded(d: str) -> bool:
+  # not from the xattr cache: the uploader is another process
+  path = os.path.join(Paths.log_root(), d)
+  try:
+    return all(os.getxattr(os.path.join(path, f), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE for f in os.listdir(path))
+  except OSError:
+    return False
 
 
 def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:
@@ -55,8 +64,8 @@ def deleter_step() -> tuple[bool, str | None]:
   dirs = listdir_by_creation(Paths.log_root())
   preserved_dirs = get_preserved_segments(dirs)
 
-  # remove the earliest directory we can
-  for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):
+  # remove the earliest directory we can, of those that are on our server first
+  for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, not is_uploaded(d), d in preserved_dirs)):
     delete_path = os.path.join(Paths.log_root(), delete_dir)
 
     if any(name.endswith(".lock") for name in os.listdir(delete_path)):

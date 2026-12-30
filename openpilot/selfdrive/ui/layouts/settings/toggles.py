@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.initial_cruise_speed import InitialCruiseSpeedControl
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+ALWAYS_ON = ("RecordFront", "RecordAudio")  # set by manager at every start
 
 # Description constants
 DESCRIPTIONS = {
@@ -21,14 +22,18 @@ DESCRIPTIONS = {
     "Relaxed follows at the same distance as Standard, with gentler acceleration. " +
     "On supported cars, you can cycle through these personalities with your steering wheel distance button."
   ),
+  "CivicAngleSteering": tr_noop(
+    "Send the EPS a steering angle and let it turn the wheel there itself. Needs the Civic Angle Control firmware from Settings > EPS Firmware, " +
+    "and turns itself off if the EPS doesn't have it. When off, the Civic steers like in regular openpilot."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
   ),
   "AlwaysOnDM": tr_noop("Enable driver monitoring even when openpilot is not engaged."),
-  'RecordFront': tr_noop("Upload data from the cabin camera and help improve the driver monitoring algorithm."),
+  'RecordFront': tr_noop("Always on in this fork. The cabin camera is recorded and uploaded to your own server with the rest of the drive."),
   "IsMetric": tr_noop("Display speed in km/h instead of mph."),
-  "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
+  "RecordAudio": tr_noop("Always on in this fork. Microphone audio is recorded while driving and uploaded to your own server with the video."),
 }
 
 
@@ -50,6 +55,12 @@ class TogglesLayout(Widget):
         DESCRIPTIONS["DisengageOnAccelerator"],
         "disengage_on_accelerator.png",
         False,
+      ),
+      "CivicAngleSteering": (
+        lambda: tr("Angle Steering"),
+        DESCRIPTIONS["CivicAngleSteering"],
+        "chffr_wheel.png",
+        True,
       ),
       "IsLdwEnabled": (
         lambda: tr("Enable Lane Departure Warnings"),
@@ -113,7 +124,7 @@ class TogglesLayout(Widget):
       )
 
       try:
-        locked = self._params.get_bool(param + "Lock")
+        locked = param in ALWAYS_ON or self._params.get_bool(param + "Lock")
       except UnknownKeyName:
         locked = False
       toggle.action_item.set_enabled(not locked)
