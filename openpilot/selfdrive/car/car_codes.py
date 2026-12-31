@@ -130,7 +130,7 @@ class CarCodes(EpsFlasher):
 
   def start(self):
     self.log(f"Car trouble codes  ({time.strftime('%Y-%m-%d %H:%M:%S')})")
-    if self.params.get_bool("IsOnroad"):
+    if not self.params.get_bool("IsOffroad"):
       self.set_state("error", "The car was on when this started. Turn it off and start again.")
       return self.leave
     if self.params.get(UNFINISHED_ALERT):

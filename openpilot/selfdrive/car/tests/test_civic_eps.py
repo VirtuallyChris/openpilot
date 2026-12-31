@@ -1,10 +1,14 @@
+import inspect
 import math
+import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import openpilot.cereal.messaging as messaging
 from opendbc.can import CANPacker
@@ -16,12 +20,15 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.common.parameterized import parameterized
+from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.car import car_codes, civic_angle, civic_pedal, eps_flashd
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.eps_flashd import APP_ID, CODES, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
+from openpilot.selfdrive.car.tests import fake_eps
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
+from panda import Panda
 
 IMAGE = "civic_angle_control.rwd"
 EventName = log.OnroadEvent.EventName
@@ -33,12 +40,27 @@ def tmp_path():
 
 
 class FakeParams(dict):
+  """Params in memory. Like the real ones, they know only the keys in params_keys.h, and only take values of the key's type."""
+  real = Params()
+
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    for key, value in self.items():
+      self.real._put_cast(key, value)
+
+  def get(self, key, *args, **kwargs):
+    self.real.check_key(key)
+    return super().get(key, *args, **kwargs)
+
   def put(self, key, value, block=False):
+    self.real._put_cast(key, value)
     self[key] = value
 
-  put_bool = put
+  def put_bool(self, key, value, block=False):
+    self.put(key, bool(value))
 
   def remove(self, key):
+    self.real.check_key(key)
     self.pop(key, None)
 
   def get_bool(self, key):
@@ -199,7 +221,7 @@ class TestEpsFlasher(OpenpilotTestCase):
     monkeypatch.setattr(eps_flashd, "UNFINISHED_WRITE_TIMEOUT_S", 0)
     monkeypatch.setattr(eps_flashd, "panda_in_use", lambda: False)
     monkeypatch.setattr(eps_flashd.time, "sleep", lambda s: None)
-    self.params = FakeParams({REQUEST: IMAGE})
+    self.params = FakeParams({REQUEST: IMAGE, "IsOffroad": True})
 
   def flasher(self, commands=()):
     """A flasher whose UI answers each prompt with the next command; steps records every step it shows."""
@@ -207,7 +229,7 @@ class TestEpsFlasher(OpenpilotTestCase):
     answers = iter(commands)
     f.wait_command = lambda allowed, poll=None: next(c for c in answers if c in allowed)
     f.reset_panda = f.read_panda = lambda: None
-    f.set_unfinished_alert = lambda show: self.params.put(UNFINISHED_ALERT, show)
+    f.set_unfinished_alert = lambda show: self.params.put(UNFINISHED_ALERT, {"text": ""}) if show else self.params.remove(UNFINISHED_ALERT)
     f.steps = []
     set_state = f.set_state
 
@@ -351,14 +373,14 @@ class TestEpsFlasher(OpenpilotTestCase):
     during = []
 
     def write(danger):
-      during.append((write_in_progress(self.params), self.params[UNFINISHED_ALERT]))
+      during.append((write_in_progress(self.params), UNFINISHED_ALERT in self.params))
       return 0, ""
     f.run_eps_update = write
     assert not write_in_progress(self.params)
     f.flash()
     f.done()
     assert during == [(True, True)]
-    assert not write_in_progress(self.params) and not self.params[UNFINISHED_ALERT]
+    assert not write_in_progress(self.params) and UNFINISHED_ALERT not in self.params
 
   @parameterized.expand([("SECURITY_ACCESS - service not supported in active session", "ACCESSORY"), ("timeout", "see the log")], names=("answer", "says"))
   def test_dry_run_in_accessory(self, monkeypatch, answer, says):
@@ -431,6 +453,79 @@ class TestEpsFlasher(OpenpilotTestCase):
     assert len(polls) == 1
 
 
+
+class TestWholeFlash(OpenpilotTestCase):
+  """The daemon from request to finish as on the device, with the real Params and the real eps-update.py. Only the panda and the
+  EPS behind it are pretend."""
+  def setUp(self):
+    super().setUp()
+    monkeypatch, self.tmp = self._fixture("monkeypatch"), self._fixture("tmp_path")
+    for name, path in (("LOG_PATH", "eps_flash.log"), ("OUTPUT_PATH", "eps_update.out")):
+      monkeypatch.setattr(eps_flashd, name, str(self.tmp / path))
+    monkeypatch.setattr(eps_flashd, "panda_in_use", lambda: False)
+    monkeypatch.setattr(eps_flashd, "POLL_S", 0.01)
+    monkeypatch.setattr(eps_flashd, "IDLE_TIMEOUT_S", 20)
+    tools = eps_flashd.eps_tools()
+    self.image = tools.read_rwd(eps_flashd.image_path(IMAGE))
+    ids, secrets = self.image.file_headers[3].values, self.image.file_headers[4].values
+    secret = next(s.value for i, s in zip(ids, secrets, strict=True) if tools.norm_id(bytes(i.value)) == tools.norm_id(fake_eps.SOFTWARE_ID))
+    (self.tmp / "panda.py").write_text("from openpilot.selfdrive.car.tests.fake_eps import Panda\n")
+    for where, values in ((sys.modules, {"panda": fake_eps}), (os.environ, {"EPS_SECRET": bytes(secret).hex(), "EPS_STATE": str(self.tmp)})):
+      patcher = mock.patch.dict(where, values)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+    env = tools.subprocess_env
+    monkeypatch.setattr(tools, "subprocess_env", lambda: {**env(), "PYTHONPATH": f"{self.tmp}:{env()['PYTHONPATH']}"})
+    self.params = Params()
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.params.put(REQUEST, IMAGE, block=True)
+
+  def run_with(self, answers):
+    """Runs the daemon with a UI that answers each step; gives the steps it showed."""
+    steps, done = [], threading.Event()
+
+    def ui():
+      while not done.is_set():
+        state = self.params.get(STATE) or {}
+        if state.get("step") not in (None, *steps[-1:]):
+          steps.append(state["step"])
+          if state["step"] in answers:
+            self.params.put(COMMAND, answers[state["step"]], block=True)
+        time.sleep(0.002)
+    thread = threading.Thread(target=ui)
+    thread.start()
+    try:
+      eps_flashd.main()
+    finally:
+      done.set()
+      thread.join()
+    return steps, Path(eps_flashd.LOG_PATH).read_text()
+
+  def test_flash(self):
+    steps, log_text = self.run_with({"ignition": "continue", "ready": "flash", "done": "exit", "error": "exit", "flash_failed": "exit"})
+    assert steps[-4:-1] == ["ready", "flashing", "done"], log_text
+    assert "error" not in steps and "crashed" not in log_text
+    assert (self.tmp / "written").read_bytes() == self.image.firmware_encrypted[0]
+    assert self.params.get(REQUEST) is None and self.params.get(UNFINISHED_ALERT) is None
+    assert self.params.get_bool(civic_angle.PARAM)
+    assert self.params.get(APP_ID)
+
+  def test_dry_run_writes_nothing(self):
+    steps, log_text = self.run_with({"ignition": "continue", "ready": "exit", "error": "exit"})
+    assert steps[-2:] == ["ready", "finished"] or steps[-1:] == ["ready"], log_text
+    assert not (self.tmp / "written").exists() and not (self.tmp / "erased").exists()
+
+  def test_not_while_driving(self):
+    self.params.put_bool("IsOffroad", False, block=True)
+    _, log_text = self.run_with({"ignition": "exit"})
+    assert "The car was on" in log_text and self.params.get(REQUEST) is None
+
+  def test_panda_is_like_the_real_one(self):
+    for name in ("__init__", "health", "set_safety_mode", "close", "can_recv", "can_send"):
+      real, fake = (inspect.signature(getattr(p, name)).parameters for p in (Panda, fake_eps.Panda))
+      assert set(fake) <= set(real), name
+
+
 class FakeCar:
   """A panda on a car whose computers answer {(bus, computer): {request: answer}}, over ISO-TP like the real ones. Answers
   longer than one frame wait for the flow control. A clear empties the lists that aren't permanent, if the computer takes it."""
@@ -488,7 +583,7 @@ class TestCarCodes(OpenpilotTestCase):
     monkeypatch.setattr(eps_flashd.time, "sleep", lambda s: None)
     monkeypatch.setattr(car_codes, "TIMEOUT_S", 0.03)
     monkeypatch.setattr(car_codes, "CLEAR_TIMEOUT_S", 0.03)
-    self.params = FakeParams({REQUEST: CODES})
+    self.params = FakeParams({REQUEST: CODES, "IsOffroad": True})
 
   @staticmethod
   def car(rpm=0, engine_bus=1, permanent=b"\x4a\x00", refuses=()):

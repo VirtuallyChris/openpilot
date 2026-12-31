@@ -258,7 +258,7 @@ class EpsFlasher:
 
   def start(self):
     self.log(f"EPS flash: {self.name}  ({time.strftime('%Y-%m-%d %H:%M:%S')})")
-    if self.params.get_bool("IsOnroad"):
+    if not self.params.get_bool("IsOffroad"):
       self.set_state("error", "The car was on when flashing started. Turn it off and start again.")
       return self.leave
     self.path = image_path(self.name)
