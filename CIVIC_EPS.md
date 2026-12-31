@@ -92,6 +92,13 @@ Over SSH instead: `cd /data/openpilot/eps_tools && python3 flash.py` (stops open
 If another modified firmware (2x or 4x torque) is on the EPS, flash Civic Angle Control before driving with this version. openpilot can't always tell from
 the EPS's ID which one is on it, and those steer up to four times as hard as openpilot's torque control expects.
 
+## Car trouble codes
+
+Settings > Developer > Car Trouble Codes lists the codes the car has stored and clears them with one button (`openpilot/selfdrive/car/car_codes.py`).
+The engine computer only answers on the OBD-II port, so plug comma power into the port and into the harness box first, with the car off. Then
+start with the car off, turn the ignition ON (engine off) when the screen asks, and turn it OFF again for 10 seconds at the end. Codes
+whose cause is still there come back. Permanent codes only go away by driving. The airbags are left alone.
+
 ## Angle Steering
 
 The EPS closes the loop itself, 500 times a second. The first version of the firmware was driven on 2026-12-30: it worked, but the wheel ran 0.17 to 0.25 s behind the plan,

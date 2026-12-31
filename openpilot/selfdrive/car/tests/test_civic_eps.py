@@ -17,10 +17,10 @@ from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.cereal import log
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.car import civic_angle, civic_pedal, eps_flashd
+from openpilot.selfdrive.car import car_codes, civic_angle, civic_pedal, eps_flashd
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.car.cruise import VCruiseHelper
-from openpilot.selfdrive.car.eps_flashd import APP_ID, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
+from openpilot.selfdrive.car.eps_flashd import APP_ID, CODES, COMMAND, REQUEST, STATE, UNFINISHED_ALERT, write_in_progress
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 
 IMAGE = "civic_angle_control.rwd"
@@ -429,3 +429,152 @@ class TestEpsFlasher(OpenpilotTestCase):
       self.params[COMMAND] = "exit"
     assert f.wait_command({"continue", "exit"}, poll) == "exit"
     assert len(polls) == 1
+
+
+class FakeCar:
+  """A panda on a car whose computers answer {(bus, computer): {request: answer}}, over ISO-TP like the real ones. Answers
+  longer than one frame wait for the flow control. A clear empties the lists that aren't permanent, if the computer takes it."""
+  def __init__(self, ecus, refuses=()):
+    self.ecus, self.refuses, self.out, self.rest, self.sent, self.mode = ecus, refuses, [], {}, [], None
+
+  def set_safety_mode(self, mode, param=0):
+    self.mode = (mode, param)
+
+  def close(self):
+    pass
+
+  def can_recv(self):
+    out, self.out = self.out, []
+    return out
+
+  def can_send(self, addr, dat, bus):
+    assert self.mode == (structs.CarParams.SafetyModel.elm327, 0)
+    safety = libsafety_py.libsafety
+    safety.set_safety_hooks(*self.mode)
+    assert safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, bytes(dat)))
+    for (b, ecu), answers in self.ecus.items():
+      if b != bus or addr not in (0x18DB33F1, 0x18DA00F1 | ecu << 8):
+        continue
+      if dat[0] >> 4 == 3:
+        self.out += [(0x18DAF100 | ecu, f, bus) for f in self.rest.pop((bus, ecu), [])]
+        continue
+      request = bytes(dat[1:1 + dat[0]])
+      self.sent.append((ecu, request))
+      if request not in answers:
+        continue
+      if request in (b"\x04", b"\x14\xff\xff\xff"):
+        if ecu in self.refuses:
+          self.out.append((0x18DAF100 | ecu, bytes([3, 0x7F, request[0], 0x22, 0, 0, 0, 0]), bus))
+          continue
+        for r, empty in ((b"\x03", b"\x43\x00"), (b"\x07", b"\x47\x00"), (b"\x19\x02\xff", b"\x59\x02\xff")):
+          if r in answers:
+            answers[r] = empty
+      a = answers[request]
+      if len(a) < 8:
+        self.out.append((0x18DAF100 | ecu, bytes([len(a)]) + a.ljust(7, b"\0"), bus))
+      else:
+        self.out.append((0x18DAF100 | ecu, bytes([0x10, len(a)]) + a[:6], bus))
+        self.rest[(bus, ecu)] = [bytes([0x20 | (n + 1) % 16]) + a[i:i + 7].ljust(7, b"\0") for n, i in enumerate(range(6, len(a), 7))]
+
+
+class TestCarCodes(OpenpilotTestCase):
+  params: Any
+
+  def setUp(self):
+    super().setUp()
+    monkeypatch, tmp_path = self._fixture("monkeypatch"), self._fixture("tmp_path")
+    monkeypatch.setattr(eps_flashd, "LOG_PATH", str(tmp_path / "eps_flash.log"))
+    monkeypatch.setattr(eps_flashd, "panda_in_use", lambda: False)
+    monkeypatch.setattr(eps_flashd.time, "sleep", lambda s: None)
+    monkeypatch.setattr(car_codes, "TIMEOUT_S", 0.03)
+    monkeypatch.setattr(car_codes, "CLEAR_TIMEOUT_S", 0.03)
+    self.params = FakeParams({REQUEST: CODES})
+
+  @staticmethod
+  def car(rpm=0, engine_bus=1, permanent=b"\x4a\x00", refuses=()):
+    return FakeCar({
+      (engine_bus, 0x10): {b"\x03": b"\x43\x04\x21\x22\x21\x27\x21\x38\xc1\x00", b"\x07": b"\x47\x01\x21\x27", b"\x0a": permanent,
+                           b"\x04": b"\x44", b"\x01\x0c": b"\x41\x0c" + (rpm * 4).to_bytes(2, "big")},
+      (0, 0x30): {b"\x19\x02\xff": b"\x59\x02\xff" + b"\xc4\x01\x00\x08" + b"\x51\x23\x11\x50", b"\x14\xff\xff\xff": b"\x54"},
+      (0, 0x53): {b"\x19\x02\xff": b"\x59\x02\xff\x90\x01\x00\x08", b"\x14\xff\xff\xff": b"\x54"},
+      (0, 0xB0): {b"\x19\x02\xff": b"\x59\x02\xff"},
+    }, refuses)
+
+  def run_codes(self, car, commands):
+    f: Any = car_codes.CarCodes(self.params)
+    answers = iter(commands)
+    f.wait_command = lambda allowed, poll=None: next(c for c in answers if c in allowed)
+    f.panda, f.reset_panda, f.close_panda = car, lambda: None, lambda: None
+    f.steps = []
+    set_state = f.set_state
+
+    def record(step=None, detail=None, **kw):
+      set_state(step, detail, **kw)
+      if step is not None:
+        f.steps.append(step)
+        f.last = dict(f.state)
+    f.set_state = record
+    f.run()
+    assert REQUEST not in self.params and self.params[STATE]["step"] == "finished"
+    return f
+
+  @staticmethod
+  def codes(f):
+    return [(c["ecu"], c["code"], c["kind"]) for c in f.last["codes"]]
+
+  def test_reads_without_changing_anything(self):
+    car = self.car()
+    f = self.run_codes(car, ["continue", "exit"])
+    assert f.steps == ["stopping", "ignition", "reading", "codes"]
+    # one that is both stored and pending is listed once, and a test that never failed isn't a code
+    assert self.codes(f) == [(0x10, "P2122", "stored"), (0x10, "P2127", "stored"), (0x10, "P2138", "stored"), (0x10, "U0100", "stored"),
+                             (0x30, "U0401", "stored")]
+    assert not any(r[0] in (0x04, 0x14) for _, r in car.sent)
+
+  def test_clears(self):
+    car = self.car()
+    f = self.run_codes(car, ["continue", "clear", "exit"])
+    assert f.steps[-2:] == ["clearing", "cleared"] and self.codes(f) == [] and "No codes left" in f.last["detail"]
+    # only computers that have codes, and never the airbags' own list
+    assert [e for e, r in car.sent if r[0] == 0x14] == [0x30]
+    assert not any(e == 0x53 and r[0] in (0x14, 0x19) for e, r in car.sent)
+
+  def test_permanent_codes_stay(self):
+    f = self.run_codes(self.car(permanent=b"\x4a\x01\x21\x38"), ["continue", "clear", "exit"])
+    assert self.codes(f) == [(0x10, "P2138", "permanent")] and "driving" in f.last["detail"]
+
+  def test_a_computer_that_refuses_is_named(self):
+    f = self.run_codes(self.car(refuses=(0x30,)), ["continue", "clear", "exit"])
+    assert self.codes(f) == [(0x30, "U0401", "stored")] and "Steering" in f.last["detail"]
+
+  def test_engine_that_refuses_is_an_error(self):
+    f = self.run_codes(self.car(refuses=(0x10,)), ["continue", "clear", "exit"])
+    assert f.steps[-1] == "error" and "didn't confirm" in f.last["detail"]
+
+  def test_not_with_the_engine_running(self):
+    car = self.car(rpm=750)
+    f = self.run_codes(car, ["continue", "clear", "exit"])
+    assert f.steps[-1] == "error" and "engine is running" in f.last["detail"]
+    assert not any(r[0] in (0x04, 0x14) for _, r in car.sent)
+
+  def test_without_comma_power(self):
+    car = self.car()
+    del car.ecus[(1, 0x10)]
+    f = self.run_codes(car, ["continue", "retry", "exit"])
+    assert f.steps == ["stopping", "ignition", "reading", "error", "ignition"] and "comma power" in car_codes.NO_ENGINE
+    assert not any(r[0] in (0x04, 0x14) for _, r in car.sent)
+
+  def test_never_during_an_unfinished_flash(self):
+    self.params[UNFINISHED_ALERT] = {"text": ""}
+    car = self.car()
+    f = self.run_codes(car, ["exit"])
+    assert f.steps == ["error"] and not car.sent and car.mode is None
+
+  def test_daemon_picks_the_tool(self, monkeypatch):
+    ran = []
+    monkeypatch.setattr(eps_flashd, "Params", lambda: self.params)
+    monkeypatch.setattr(eps_flashd.EpsFlasher, "run", lambda f: ran.append(type(f).__name__))
+    eps_flashd.main()
+    self.params[REQUEST] = IMAGE
+    eps_flashd.main()
+    assert ran == ["CarCodes", "EpsFlasher"]

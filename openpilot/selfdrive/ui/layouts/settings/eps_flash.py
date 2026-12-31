@@ -3,7 +3,7 @@ import time
 
 import raylib_nb as rl
 from openpilot.common.params import Params
-from openpilot.selfdrive.car.eps_flashd import COMMAND, LOG_PATH, REQUEST, STATE, LOW_VOLTAGE, list_images, write_in_progress
+from openpilot.selfdrive.car.eps_flashd import CODES, COMMAND, LOG_PATH, REQUEST, STATE, LOW_VOLTAGE, list_images, write_in_progress
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -190,7 +190,7 @@ class EpsFlashLayout(Widget):
       pass
 
   def _flash_mode(self) -> bool:
-    return bool(self._request)
+    return bool(self._request) and self._request != CODES
 
   def _step(self) -> str:
     if self._state is None or self._state.get("step") == "finished":
@@ -208,7 +208,7 @@ class EpsFlashLayout(Widget):
 
   def _can_start(self) -> bool:
     info = self._image_info()
-    return ui_state.is_offroad() and info is not None and info["valid"] and info["compatible"] is not False
+    return ui_state.is_offroad() and not self._request and info is not None and info["valid"] and info["compatible"] is not False
 
   # --- actions ---
 
@@ -304,7 +304,7 @@ class EpsFlashLayout(Widget):
                        "Total about 3 minutes."), SMALL_SIZE, GRAY)
 
     last = self._state if (self._state or {}).get("step") == "finished" else None
-    if last is not None and last.get("detail"):
+    if last is not None and last.get("detail") and last.get("image") != CODES:
       self._text(rl.Rectangle(x, rect.y + rect.height - BUTTON_HEIGHT - 70, w, 50),
                  tr("Last run: {}, {}").format(firmware_label(last.get("image", ""))[0], last["detail"]), SMALL_SIZE, GRAY)
     self._start_btn.render(rl.Rectangle(rect.x + rect.width - MARGIN - BUTTON_WIDTH,

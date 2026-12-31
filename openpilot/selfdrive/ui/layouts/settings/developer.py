@@ -1,8 +1,10 @@
 from openpilot.common.params import Params
+from openpilot.selfdrive.car.eps_flashd import CODES, REQUEST
+from openpilot.selfdrive.ui.layouts.settings.car_codes import CarCodesScreen
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
@@ -18,6 +20,10 @@ DESCRIPTIONS = {
   'ssh_key': tr_noop(
     "Warning: This grants SSH access to all public keys in your GitHub settings. Never enter a GitHub username " +
     "other than your own. A comma employee will NEVER ask you to add their GitHub username."
+  ),
+  'car_codes': tr_noop(
+    "Reads the car's trouble codes and clears them, which turns their warning lights off. Start with the car off. The engine " +
+    "computer only answers on the OBD-II port, so comma power has to be plugged in there and into the harness box."
   ),
   'alpha_longitudinal': tr_noop(
     "<b>WARNING: openpilot longitudinal control is in alpha for this car and may disable Automatic Emergency Braking (AEB).</b><br><br>" +
@@ -51,6 +57,14 @@ class DeveloperLayout(Widget):
       callback=self._on_enable_ssh,
     )
     self._ssh_keys = ssh_key_item(lambda: tr("SSH Keys"), description=lambda: tr(DESCRIPTIONS["ssh_key"]))
+
+    self._car_codes_btn = button_item(
+      lambda: tr("Car Trouble Codes"),
+      lambda: tr("OPEN"),
+      description=lambda: tr(DESCRIPTIONS["car_codes"]),
+      callback=lambda: gui_app.push_widget(CarCodesScreen()),
+      enabled=lambda: ui_state.is_offroad() and self._params.get(REQUEST) in (None, "", CODES),
+    )
 
     self._joystick_toggle = toggle_item(
       lambda: tr("Joystick Debug Mode"),
@@ -91,6 +105,7 @@ class DeveloperLayout(Widget):
     self._on_enable_ui_debug(self._params.get_bool("ShowDebugInfo"))
 
     self._scroller = Scroller([
+      self._car_codes_btn,
       self._adb_toggle,
       self._ssh_toggle,
       self._ssh_keys,

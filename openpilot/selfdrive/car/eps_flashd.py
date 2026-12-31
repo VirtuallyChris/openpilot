@@ -26,6 +26,7 @@ from openpilot.selfdrive.car.civic_angle import NO_ANGLE_MODE_ALERT, PARAM as AN
 EPS_TOOLS = os.path.join(BASEDIR, "eps_tools")
 LOG_PATH = "/data/eps_flash.log" if os.path.isdir("/data") else "/tmp/eps_flash.log"
 REQUEST, COMMAND, STATE = "EpsFlashRequest", "EpsFlashCommand", "EpsFlashState"
+CODES = "car_codes"  # as the request: Settings > Developer > Car Trouble Codes, see car_codes.py
 # The software ID from the last successful dry run. An interrupted write can leave the EPS without one, and the retry
 # (after a reboot too, or with the other image) needs it to pick the unlock secret.
 APP_ID = "EpsFlashAppId"
@@ -441,9 +442,14 @@ class EpsFlasher:
 
 def main():
   params = Params()
-  if not params.get(REQUEST):
+  request = params.get(REQUEST)
+  if not request:
     return
-  EpsFlasher(params).run()
+  if request == CODES:
+    from openpilot.selfdrive.car.car_codes import CarCodes
+    CarCodes(params).run()
+  else:
+    EpsFlasher(params).run()
 
 
 if __name__ == "__main__":
