@@ -2,9 +2,14 @@
 
 It works on CAN frames, so everything above them is the real thing: eps-update.py, opendbc's UDS client and ISO-TP, and the
 panda's own check of what may be sent. The EPS keeps its state in the folder EPS_STATE, because eps-update.py runs in a
-process of its own: `written` is what it received, once it's complete, and `erased` exists while it has no firmware."""
+process of its own: `written` is what it received, once it's complete, and `erased` exists while it has no firmware.
+
+Its sessions are like the real EPS's, from the log of a flash on 2026-12-31: it leaves a session after SESSION_S without a request,
+stays in the programming one until then whatever it's told, and after that makes everyone wait SEED_DELAY_S for a seed."""
+import json
 import os
 import struct
+import time
 from pathlib import Path
 
 from opendbc.car.structs import CarParams
@@ -13,13 +18,15 @@ from opendbc.safety.tests.libsafety import libsafety_py
 TX, RX, BUS = 0x18DA30F1, 0x18DAF130, 1
 SOFTWARE_ID = b"39990-TBA-A030\x00\x00"
 SEED = 0x5AC3
+SESSION_S, SEED_DELAY_S = 5., 10.
+DEFAULT, PROGRAMMING, EXTENDED = 1, 2, 3
 
 
 class Panda:
   def __init__(self, disable_checks=True):
     self.dir = Path(os.environ["EPS_STATE"])
     self.mode, self.out, self.request, self.size = None, [], b"", 0
-    self.unlocked = self.programming = False
+    self.unlocked = False
     self.received, self.length, self.block = bytearray(), 0, 0
 
   def health(self):
@@ -66,22 +73,42 @@ class Panda:
     return bytes.fromhex(os.environ["EPS_SECRET"])
 
   def answer(self, r: bytes) -> bytes:
+    path, now = self.dir / "session", time.monotonic()
+    self.session, last, self.seed_from = json.loads(path.read_text()) if path.exists() else (DEFAULT, now, 0.)
+    if self.session != DEFAULT and now - last > SESSION_S:
+      self.seed_from = now + SEED_DELAY_S if self.session == PROGRAMMING else self.seed_from
+      self.session, self.unlocked = DEFAULT, False
+    try:
+      return self.answer_in_session(r, now)
+    finally:
+      path.write_text(json.dumps((self.session, now, self.seed_from)))
+
+  def answer_in_session(self, r: bytes, now: float) -> bytes:
     service, erased = r[0], self.dir / "erased"
     ok = bytes([service + 0x40])
+    programming = self.session == PROGRAMMING
     if service == 0x3E:
       return ok + r[1:2]
+    if r == b"\x22\xf1\x81" and programming:
+      return b"\x7f\x22\x31"
     if r == b"\x22\xf1\x81":
       return ok + r[1:] + SOFTWARE_ID
     if service == 0x10:
-      self.programming = r[1] == 2 and self.unlocked
+      if programming or (r[1] == PROGRAMMING and not self.unlocked):
+        return b"\x7f\x10\x7e"
+      self.session = r[1]
       return ok + r[1:2]
+    if service == 0x27 and self.session != EXTENDED:
+      return b"\x7f\x27\x7f"
+    if r == b"\x27\x01" and now < self.seed_from:
+      return b"\x7f\x27\x37"
     if r == b"\x27\x01":
       return ok + r[1:] + struct.pack("!H", SEED)
     if r[:2] == b"\x27\x02":
       k0, k1, k2 = struct.unpack("!HHH", self.secret())
       self.unlocked = r[2:] == struct.pack("!H", ((SEED + k0) ^ (SEED * k1) % (k2 or 0x10000)) & 0xFFFF)
       return ok + r[1:2] if self.unlocked else b"\x7f\x27\x35"
-    if service == 0x31 and self.programming:
+    if service == 0x31 and programming:
       if r[2:4] == b"\xff\x00":
         erased.touch()
         return ok + r[1:4]
@@ -100,5 +127,6 @@ class Panda:
       erased.unlink()
       return ok
     if service == 0x11:
+      self.session = DEFAULT
       return ok + r[1:2]
     return bytes([0x7F, service, 0x22])

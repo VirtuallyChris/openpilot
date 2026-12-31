@@ -257,14 +257,23 @@ class TestEpsFlasher(OpenpilotTestCase):
   def test_failed_write_warns_until_a_write_succeeds(self):
     f = self.flasher(["retry", "exit"])
     f.path, f.bus = eps_flashd.image_path(IMAGE), 1
-    results = iter([(1, ""), (0, "")])
+    results = iter([(1, eps_flashd.ERASE_MARKER), (1, "refused"), (0, "")])
     f.run_eps_update = lambda danger: next(results)
     assert f.flash() == f.flash_failed
     assert self.params[STATE]["at_risk"]
     assert f.flash_failed() == f.flash
+    assert f.flash() == f.flash_failed  # it still has no firmware, whatever stopped this one
     assert f.flash() == f.done
     f.done()
     assert not self.params[STATE]["at_risk"]
+
+  def test_write_refused_before_the_erase_is_no_failed_flash(self):
+    f = self.flasher(["retry"])
+    f.path, f.bus, f.run_eps_update = eps_flashd.image_path(IMAGE), 1, lambda danger: (1, "sub-function not supported in active session")
+    assert f.flash() == f.error
+    assert not self.params[STATE]["at_risk"] and UNFINISHED_ALERT not in self.params
+    assert "Nothing was erased" in self.params[STATE]["detail"]
+    assert f.error() == f.flash
 
   @parameterized.expand([(image, angle, before) for image, angle in ((IMAGE, True), ("Civic Stock (eps-tools).rwd", False)) for before in (True, False)],
                         names=("image", "angle", "before"))
@@ -487,7 +496,7 @@ class TestWholeFlash(OpenpilotTestCase):
     def ui():
       while not done.is_set():
         state = self.params.get(STATE) or {}
-        if state.get("step") not in (None, *steps[-1:]):
+        if state.get("step") not in (None, *steps[-1:]) and (state["step"] != "ignition" or state["voltage"]):
           steps.append(state["step"])
           if state["step"] in answers:
             self.params.put(COMMAND, answers[state["step"]], block=True)

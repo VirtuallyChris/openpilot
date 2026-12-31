@@ -45,6 +45,7 @@ LOW_VOLTAGE = 12.0  # the screen shows it in amber
 MIN_VOLTAGE = 11.0  # the EPS itself takes the ignition for off below 9 V
 NO_IGNITION_MARKER = "not supported in active session"  # without the ignition, also in ACCESSORY, the EPS leaves the diagnostic session
 POLL_S = 0.2
+ERASE_MARKER = "Erasing flash"  # printed by eps-update.py right before the first thing that changes the EPS
 PROGRESS_RE = re.compile(r"(\d+)%\|")
 
 _tools: Any = None
@@ -371,11 +372,20 @@ class EpsFlasher:
     set_offroad_alert(UNFINISHED_ALERT, show)
 
   def flash(self):
+    unfinished = self.state["at_risk"] or bool(self.params.get(UNFINISHED_ALERT))
     self.set_unfinished_alert(True)  # before anything is erased, and it outlives a power cut
     self.set_state("flashing", "Writing the firmware. Don't turn the car off or touch the device.", progress=0.0,
                    at_risk=True)
-    rc, _ = self.run_eps_update(danger=True)
-    return self.done if rc == 0 else self.flash_failed
+    rc, out = self.run_eps_update(danger=True)
+    if rc == 0:
+      return self.done
+    if unfinished or ERASE_MARKER in out:
+      return self.flash_failed
+    self.set_unfinished_alert(False)
+    self.retry_step = self.flash
+    self.set_state("error", "The EPS didn't let the write start. Nothing was erased, it still has its old firmware. " +
+                            "Keep the ignition ON and tap Retry.", progress=None, at_risk=False)
+    return self.error
 
   def done(self):
     self.result = f"flashed successfully at {time.strftime('%H:%M')}"

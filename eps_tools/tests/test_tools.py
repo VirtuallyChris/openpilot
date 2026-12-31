@@ -493,6 +493,43 @@ class InterruptedFlashTests(unittest.TestCase):
         self.assertIn("Couldn't find software seed", output)
         self.eps.security_access.assert_not_called()
 
+    def test_waits_until_the_dry_run_is_over(self):
+        # as logged on 2026-12-31: in the programming session every session change is refused with 0x7e
+        extended = self.modules['opendbc.car.uds'].SESSION_TYPE.EXTENDED_DIAGNOSTIC
+        answers = [Negative('session', 0x7e), Negative('session', 0x7e)]
+        self.eps.diagnostic_session_control.side_effect = lambda s: self.give(answers)
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count("hasn't finished the last run"), 2)
+        self.eps.diagnostic_session_control.assert_any_call(extended)
+
+    def test_an_eps_that_never_leaves_the_session_fails_before_the_erase(self):
+        self.eps.diagnostic_session_control.side_effect = Negative('session', 0x7e)
+        code, output = self.update()
+        self.assertEqual(code, 1)
+        self.eps.routine_control.assert_not_called()
+
+    @staticmethod
+    def give(answers):
+        if answers:
+            raise answers.pop(0)
+
+    def test_keeps_the_session_while_waiting_for_the_seed(self):
+        self.eps.security_access.side_effect = [Negative('delay', 0x37), b'\x00\x01', None]
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        self.assertGreaterEqual(self.eps.tester_present.call_count, 5)  # in 10 s
+
+    def test_session_lost_while_waiting_for_the_seed(self):
+        self.eps.security_access.side_effect = [Negative('delay', 0x37), Negative('session', 0x7f), b'\x00\x01', None]
+        code, output = self.update()
+        self.assertEqual(code, 0, output)
+        for first in ([Negative('session', 0x7f)], [Negative('delay', 0x37)] + [Negative('session', 0x7f)] * 2):  # ignition off
+            self.eps.security_access.side_effect = first
+            self.eps.routine_control.reset_mock()
+            self.assertEqual(self.update()[0], 1)
+            self.eps.routine_control.assert_not_called()
+
     def test_unanswered_reset_is_not_a_failed_flash(self):
         self.eps.ecu_reset.side_effect = Timeout('no response')
         code, output = self.update()

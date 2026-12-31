@@ -29,6 +29,13 @@ DEFAULT_SEED_TIMEOUT_S = 120.0
 # The EPS refuses security access for a period after power-up and immediately
 # after a session change; don't send the first seed request into that window.
 SESSION_SETTLE_S = 0.5
+# "not supported in active session", for a session change and for any other request
+SESSION_CHANGE_NRC, SESSION_NRC = 0x7E, 0x7F
+# The EPS leaves a diagnostic session after about 5 s without a request. While waiting out its delay timer it has to hear from
+# us more often than that. And the programming session, where a dry run leaves it, ends no other way: there it needs silence.
+KEEP_ALIVE_S = 2.0
+SESSION_END_S = 8.0
+SESSION_END_TRIES = 3
 
 # Checksum constants and validation are canonical in check_rwd.py.
 # The former duplicate validator was retired: unknown lengths used to pass,
@@ -111,6 +118,29 @@ def get_seed_secret(fw, app_id, last_app_id=None):
 def get_can_address(fw):
   return 0x18da00f1 | struct.unpack('!B', fw.file_headers[2].values[0].value)[0] << 8
 
+def leave_last_session(uds_client):
+  """Right after a dry run the EPS is still in the programming session, and refuses to start over. Wait until it has left that."""
+  for _ in range(SESSION_END_TRIES):
+    try:
+      uds_client.diagnostic_session_control(SESSION_TYPE.DEFAULT)
+      return
+    except NegativeResponseError as e:
+      if e.error_code != SESSION_CHANGE_NRC:
+        return
+    print(f"  the EPS hasn't finished the last run yet, waiting {SESSION_END_S:.0f}s")
+    time.sleep(SESSION_END_S)
+  # An EPS without firmware may never leave it. Go on, it says so itself if that doesn't work.
+
+def wait_in_session(uds_client, seconds):
+  """Sleep, but keep the EPS from leaving the diagnostic session meanwhile."""
+  while seconds > 0:
+    time.sleep(min(KEEP_ALIVE_S, seconds))
+    seconds -= KEEP_ALIVE_S
+    try:
+      uds_client.tester_present()
+    except (MessageTimeoutError, NegativeResponseError):
+      pass  # the next seed request shows what's wrong
+
 def request_seed(uds_client, timeout_s):
   """Request a security-access seed, waiting out the ECU's delay timer.
 
@@ -122,6 +152,7 @@ def request_seed(uds_client, timeout_s):
   deadline = time.monotonic() + timeout_s
   started = time.monotonic()
   attempt = 0
+  reentered = False
   while True:
     attempt += 1
     try:
@@ -130,6 +161,11 @@ def request_seed(uds_client, timeout_s):
         print(f"  seed granted after {time.monotonic() - started:.0f}s ({attempt} attempts)")
       return seed
     except NegativeResponseError as e:
+      if e.error_code == SESSION_NRC and attempt > 1 and not reentered:
+        reentered = True  # it left the session during the wait after all
+        uds_client.diagnostic_session_control(SESSION_TYPE.EXTENDED_DIAGNOSTIC)
+        time.sleep(SESSION_SETTLE_S)
+        continue
       if e.error_code not in SEED_DELAY_NRCS:
         raise
       reason = SEED_DELAY_NRCS[e.error_code]
@@ -142,7 +178,7 @@ def request_seed(uds_client, timeout_s):
       wait = min(SEED_RETRY_INTERVAL_S, remaining)
       print(f"  attempt {attempt}: {reason} — waiting {wait:.0f}s "
             f"({remaining:.0f}s of {timeout_s:.0f}s budget left)")
-      time.sleep(wait)
+      wait_in_session(uds_client, wait)
 
 def check_dependencies(uds_client):
   """Ask the EPS to check what was written, and show its answer.
@@ -210,6 +246,7 @@ if __name__ == "__main__":
   try:
     print("tester present ...")
     uds_client.tester_present()
+    leave_last_session(uds_client)
 
     print("Getting software version")
     app_id = read_app_id(uds_client)

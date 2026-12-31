@@ -102,10 +102,11 @@ whose cause is still there come back. Permanent codes only go away by driving. T
 ## Angle Steering
 
 The EPS closes the loop itself, 500 times a second. The first version of the firmware was driven on 2026-12-30: it worked, but the wheel ran 0.17 to 0.25 s behind the plan,
-took over a second to catch up after the driver let go, and went wide in sharp turns. **The version here now is made from what that drive showed, and has only run in a
-simulator and an emulator.** Next to real Teslas on their own public drives, the simulated Civic is 0.08 to 0.16 s behind, the Teslas 0.16 to 0.19 s.
+took over a second to catch up after the driver let go, and went wide in sharp turns. The next one, driven on 2026-12-31, was better, but the steering column buzzed at about
+50 Hz when the driver pulled the wheel at 3 to 25 mph. **The version here now fixes that with the same force to pull the wheel, and has only run in a simulator and an emulator,
+with that whole drive replayed through it.** Next to real Teslas on their own public drives, the simulated Civic is 0.08 to 0.16 s behind, the Teslas 0.16 to 0.19 s.
 
-Both versions have the same name and the EPS can't tell which one it has. If you flashed before this update, flash again.
+All versions have the same name and the EPS can't tell which one it has. If you flashed before this update, flash again.
 
 1. Update openpilot, then flash Civic Angle Control (Settings > EPS Firmware). After the ignition cycle there must be no EPS warning light.
 2. First check the stock side: unplug the comma and use Honda's own lane keeping, or drive with Settings > Toggles > Angle Steering off. It has to
@@ -121,7 +122,7 @@ How it's kept safe (`opendbc/safety/modes/honda.h`, modelled on `tesla.h`):
 - Angle and angle change are limited by speed with the same vehicle-model checks as Tesla's (lateral acceleration and
   jerk), with a hard limit of 384 degrees and 4 degrees per message. openpilot itself stays at 3 degrees per message.
 - Steering has to start from where the wheel is, and the command is zero whenever openpilot isn't steering.
-- The EPS gives way bit by bit as you pull: from 2.1 Nm, down to nothing at about 3 Nm. After that only
+- The EPS gives way bit by bit as you pull: from 1.8 Nm, down to nothing at about 3.3 Nm. After that only
   some drag is left while the wheel moves.
 - Holding the wheel firmly makes openpilot let go of it, and the panda enforces that too. It takes over again after the
   wheel has been free for 0.1 s. Tesla's own EPS does this part; here Honda's watchdog would otherwise shut off steering.
